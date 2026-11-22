@@ -1,0 +1,24 @@
+# --- Private / local-only ---
+# Photos of real people: must never be committed or pushed.
+data/
+images/
+# Project instructions are kept local by choice.
+CLAUDE.md
+
+# --- Model outputs (large binaries, regenerable) ---
+outputs/
+*.pt
+*.pth
+*.ckpt
+
+# --- Python environment and caches ---
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+
+# --- OS / editor clutter ---
+.DS_Store
+.vscode/
+.idea/

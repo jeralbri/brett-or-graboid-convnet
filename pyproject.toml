@@ -1,0 +1,25 @@
+[project]
+name = "brett-or-graboid-convnet"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.1",
+    "pillow>=13.0.0",
+    "scikit-learn>=1.9.1",
+    "timm>=1.0.31",
+    "torch>=2.15.0",
+    "torchvision>=0.29.2",
+]
+
+[tool.uv]
+# Always use a uv-managed interpreter, never one found on PATH (e.g. miniconda),
+# so the environment doesn't depend on the state of a conda install.
+python-preference = "only-managed"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "jupyter>=1.1.1",
+]

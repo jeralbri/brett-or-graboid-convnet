@@ -1,0 +1,90 @@
+"""Central configuration: paths, class names, seed, and device selection.
+
+Every other module imports settings from here, so a setting is changed in one
+place. Hyperparameters (learning rates, batch size, epochs, ...) get added here
+when the stage that uses them comes up.
+"""
+
+import os
+import random
+from pathlib import Path
+
+import numpy as np
+import torch
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+# PROJECT_ROOT is computed from this file's location rather than the current
+# working directory, so scripts work no matter where you launch them from.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+DATA_DIR = PROJECT_ROOT / "data"
+TRAIN_DIR = DATA_DIR / "train"
+VAL_DIR = DATA_DIR / "validation"
+TEST_DIR = DATA_DIR / "test"  # Held out: used exactly once, in Stage 8.
+
+# Out-of-distribution ("none of the above") images. These sit outside
+# train/validation/test so ImageFolder never treats them as a seventh class.
+OOD_DIR = DATA_DIR / "ood"
+OOD_VAL_DIR = OOD_DIR / "validation"  # For choosing the rejection threshold.
+OOD_TEST_DIR = OOD_DIR / "test"  # Held out, like TEST_DIR.
+
+OUTPUT_DIR = PROJECT_ROOT / "outputs"  # Checkpoints, logs, figures (gitignored).
+
+# ---------------------------------------------------------------------------
+# Classes
+# ---------------------------------------------------------------------------
+# ImageFolder assigns label indices by sorting the folder names alphabetically,
+# so index 4 is "graboid" and index 5 is "rachel", not the order CLAUDE.md lists
+# them in. This list must match that sorted order; data.py will assert it.
+CLASS_NAMES = ["adam", "amy", "barnyard", "brett", "graboid", "rachel"]
+NUM_CLASSES = len(CLASS_NAMES)
+
+# ---------------------------------------------------------------------------
+# Plot colors (project palette, used first in every figure)
+# ---------------------------------------------------------------------------
+COLORS = {"blue": "#2F65A7", "red": "#B7202E", "yellow": "#FFCB05"}
+
+# ---------------------------------------------------------------------------
+# Reproducibility
+# ---------------------------------------------------------------------------
+SEED = 42
+
+
+def set_seed(seed: int = SEED) -> None:
+    """Seed every random number generator we rely on.
+
+    Seeding covers: weight initialization of the new head, shuffling order in
+    the DataLoader, random augmentations, and any numpy/random calls.
+
+    What this does and doesn't guarantee:
+    - On CPU: runs with the same seed, code, and library versions should give
+      identical results.
+    - On MPS (Apple GPU): results are *close* but not guaranteed bit-identical
+      between runs. Some GPU kernels add floating-point numbers in a
+      nondeterministic order, and float addition isn't associative, so tiny
+      differences appear and can grow over many training steps. PyTorch's
+      `torch.use_deterministic_algorithms(True)` switch is only partly
+      supported on MPS, so we don't rely on it.
+    - Across machines or library versions there's no bit-level guarantee on
+      any device.
+    In practice: expect metrics to match to roughly the second decimal, not
+    exactly. If two settings differ by less than run-to-run noise, treat
+    them as tied (and with our small validation set, that noise is large).
+    """
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)  # Seeds CPU and MPS generators.
+    os.environ["PYTHONHASHSEED"] = str(seed)
+
+
+def get_device() -> torch.device:
+    """Return the best available device: Apple GPU (mps) if present, else CPU.
+
+    All code calls this function instead of hard-coding "mps", so the same
+    scripts also run on a CPU-only machine (or CUDA, if we add it later).
+    """
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")

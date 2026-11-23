@@ -4,6 +4,7 @@ All evaluation here uses the VALIDATION set. The test set is not touched.
 
     uv run python -m src.evaluate compare frozen-baseline finetune-last-stage
     uv run python -m src.evaluate calibrate frozen-baseline finetune-last-stage
+    uv run python -m src.evaluate errors frozen-baseline finetune-last-stage
 
 Outputs go to outputs/eval/:
     <run>_val_predictions.csv   one row per image: true class, prediction,
@@ -308,6 +309,70 @@ def save_reliability_diagrams(plot_data: dict) -> None:
     print(f"saved {out.relative_to(config.PROJECT_ROOT)}")
 
 
+# ---------------------------------------------------------------------------
+# Error gallery
+# ---------------------------------------------------------------------------
+def top_k_text(row: pd.Series, k: int = 2) -> str:
+    probs = row[[f"prob_{c}" for c in config.CLASS_NAMES]].astype(float)
+    top = probs.sort_values(ascending=False).head(k)
+    return ", ".join(f"{name.removeprefix('prob_')} {p:.2f}" for name, p in top.items())
+
+
+def error_gallery(run_a: str, run_b: str, max_images: int = 8) -> None:
+    """Images either model gets wrong, then the least-confident correct ones."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from PIL import Image
+
+    a, b = load_val_predictions(run_a), load_val_predictions(run_b)
+    both = a[["path", "true"]].copy()
+    both["wrong_a"], both["wrong_b"] = ~a["correct"], ~b["correct"]
+    both["worst_loss"] = np.maximum(a["log_loss"], b["log_loss"])
+    # Order: wrong under both, wrong under one, then correct-but-uncertain by loss.
+    both["n_wrong"] = both["wrong_a"].astype(int) + both["wrong_b"].astype(int)
+    chosen = both.sort_values(["n_wrong", "worst_loss"], ascending=False).head(max_images)
+
+    print(f"=== Validation images: wrong under either model, then highest loss "
+          f"({len(chosen)} shown) ===")
+    table = pd.DataFrame({
+        "image": chosen["path"].str.replace("validation/", "").str.replace("-cropped.jpeg", ""),
+        "wrong under": chosen["n_wrong"].map({2: "both", 1: "one", 0: "neither"}),
+        f"{run_a} top-2": [top_k_text(a.loc[i]) for i in chosen.index],
+        f"{run_b} top-2": [top_k_text(b.loc[i]) for i in chosen.index],
+    })
+    print(table.to_string(index=False))
+
+    border = {2: config.COLORS["red"], 1: config.COLORS["yellow"], 0: config.COLORS["blue"]}
+    n_cols = 4
+    n_rows = int(np.ceil(len(chosen) / n_cols))
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(n_cols * 3.4, n_rows * 4.2), squeeze=False)
+    axes = axes.ravel()
+    for ax, (i, row) in zip(axes, chosen.iterrows()):
+        with Image.open(config.DATA_DIR / row["path"]) as img:
+            img = img.convert("RGB")
+            img.thumbnail((400, 400))
+            ax.imshow(img)
+        for spine in ax.spines.values():
+            spine.set_edgecolor(border[row["n_wrong"]])
+            spine.set_linewidth(5)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        name = row["path"].split("/")[-1].replace("-cropped.jpeg", "")
+        ax.set_title(f"{name}  (true: {row['true']})", fontsize=9, fontweight="bold")
+        ax.set_xlabel(f"frozen: {top_k_text(a.loc[i])}\nfine-tuned: {top_k_text(b.loc[i])}", fontsize=8)
+    for ax in axes[len(chosen):]:
+        ax.axis("off")
+    fig.suptitle("Validation errors. Border: red = wrong under both models, yellow = wrong under one, "
+                 "blue = correct but uncertain", fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    out = EVAL_DIR / "error_gallery.png"
+    fig.savefig(out, dpi=100)
+    plt.close(fig)
+    print(f"\nsaved {out.relative_to(config.PROJECT_ROOT)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -316,12 +381,17 @@ def main() -> None:
     p.add_argument("run_b", help="challenger run, e.g. finetune-last-stage")
     p = sub.add_parser("calibrate", help="temperature scaling, reliability diagrams, calibrated comparison")
     p.add_argument("runs", nargs="+", help="one or two run names (two = paired calibrated comparison)")
+    p = sub.add_parser("errors", help="gallery of validation images either model gets wrong")
+    p.add_argument("run_a")
+    p.add_argument("run_b")
     args = parser.parse_args()
 
     if args.command == "compare":
         compare(args.run_a, args.run_b)
     elif args.command == "calibrate":
         calibrate(args.runs)
+    elif args.command == "errors":
+        error_gallery(args.run_a, args.run_b)
 
 
 if __name__ == "__main__":

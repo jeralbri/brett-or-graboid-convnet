@@ -4,6 +4,8 @@ Subcommands (more are added as Stage 1 progresses):
     uv run python -m src.explore inventory
     uv run python -m src.explore grid
     uv run python -m src.explore leakage
+    uv run python -m src.explore shortcut
+    uv run python -m src.explore faces
 
 All tables and figures go to outputs/explore/ (gitignored), never into a
 notebook, so photos of real people never end up inside a committed file.
@@ -317,12 +319,228 @@ def leakage_check(df: pd.DataFrame, top_k: int = 12) -> None:
     print(f"saved {out.relative_to(OUTPUT_DIR.parent)}")
 
 
+# ---------------------------------------------------------------------------
+# Shortcut baseline: how well can we predict class WITHOUT looking at faces?
+# ---------------------------------------------------------------------------
+METADATA_FEATURES = ["log_aspect", "log_megapixels", "log_kb", "is_mpo"]
+COLOR_FEATURES = ["mean_r", "mean_g", "mean_b", "mean_saturation", "brightness_sd"]
+
+
+def add_shortcut_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Metadata features (no pixels) and global color statistics (pixels, but no faces)."""
+    df = df[df["readable"]].copy()
+    # Logs: these span ~2 orders of magnitude, and a ratio scale is more natural
+    # (a 2x bigger image is "equally different" whether it's 0.1->0.2 MP or 2->4 MP).
+    df["log_aspect"] = np.log(df["aspect"])
+    df["log_megapixels"] = np.log(df["megapixels"])
+    df["log_kb"] = np.log(df["kb"])
+    df["is_mpo"] = (df["format"] == "MPO").astype(float)
+
+    color_rows = []
+    for path in df["path"]:
+        with Image.open(DATA_DIR / path) as img:
+            small = img.convert("RGB").resize((64, 64))  # global stats don't need detail
+            rgb = np.asarray(small, dtype=float) / 255
+            hsv = np.asarray(small.convert("HSV"), dtype=float) / 255
+        color_rows.append({
+            "mean_r": rgb[..., 0].mean(), "mean_g": rgb[..., 1].mean(), "mean_b": rgb[..., 2].mean(),
+            "mean_saturation": hsv[..., 1].mean(),
+            "brightness_sd": hsv[..., 2].std(),  # contrast
+        })
+    return pd.concat([df.reset_index(drop=True), pd.DataFrame(color_rows)], axis=1)
+
+
+def shortcut_baseline(df: pd.DataFrame) -> None:
+    from sklearn.dummy import DummyClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import accuracy_score, confusion_matrix, recall_score
+    from sklearn.model_selection import RepeatedStratifiedKFold, cross_val_score
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    df = add_shortcut_features(df)
+    train, val = df[df["split"] == "train"], df[df["split"] == "validation"]
+    pooled = df[df["split"].isin(["train", "validation"])]  # test set deliberately excluded
+
+    def logistic():
+        # Multinomial logistic regression (sklearn's default for >2 classes with lbfgs).
+        # Standardizing first makes the L2 penalty (C=1, sklearn's default) treat all
+        # features equally. We aren't tuning C: this is a measurement, not a model.
+        return make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=5000))
+
+    models = {
+        "majority class": (DummyClassifier(strategy="most_frequent"), METADATA_FEATURES),
+        "A: metadata only": (logistic(), METADATA_FEATURES),
+        "B: metadata + color": (logistic(), METADATA_FEATURES + COLOR_FEATURES),
+    }
+
+    cv = RepeatedStratifiedKFold(n_splits=5, n_repeats=20, random_state=0)
+    summary, recalls, preds = [], {}, {}
+    for name, (model, feats) in models.items():
+        cv_acc = cross_val_score(model, pooled[feats], pooled["class"], cv=cv)
+        model.fit(train[feats], train["class"])
+        pred = model.predict(val[feats])
+        summary.append({
+            "model": name,
+            "val_acc (n=%d)" % len(val): accuracy_score(val["class"], pred),
+            "cv_acc mean": cv_acc.mean(),
+            "cv_acc sd": cv_acc.std(),
+        })
+        recalls[name] = recall_score(val["class"], pred, labels=CLASS_NAMES, average=None, zero_division=0)
+        preds[name] = pred
+
+    print(f"\n=== Predicting class WITHOUT faces (chance = {1 / len(CLASS_NAMES):.3f}) ===")
+    print("val_acc: fit on train, scored on validation.")
+    print("cv_acc:  repeated 5-fold CV on train+validation pooled (test excluded); steadier estimate.")
+    print(pd.DataFrame(summary).set_index("model").round(3))
+
+    print("\n=== Validation recall per class ===")
+    print(pd.DataFrame(recalls, index=CLASS_NAMES).T.round(2))
+
+    print("\n=== Model B confusion matrix on validation (rows = true, columns = predicted) ===")
+    cm = confusion_matrix(val["class"], preds["B: metadata + color"], labels=CLASS_NAMES)
+    print(pd.DataFrame(cm, index=CLASS_NAMES, columns=CLASS_NAMES))
+
+    # Coefficients of model B refit on train: which features drive which class?
+    # Same reading as a multinomial GLM, except each class gets its own coefficient
+    # vector (sklearn uses a symmetric parameterization instead of a reference class).
+    model_b, feats_b = models["B: metadata + color"]
+    coefs = pd.DataFrame(model_b[-1].coef_, index=model_b[-1].classes_, columns=feats_b)
+    print("\n=== Model B coefficients (per standard deviation of each feature) ===")
+    print(coefs.round(2))
+
+
+# ---------------------------------------------------------------------------
+# Face detection: flag images with 0 or 2+ faces, and partial faces at edges
+# ---------------------------------------------------------------------------
+YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
+             "face_detection_yunet/face_detection_yunet_2023mar.onnx")
+YUNET_PATH = OUTPUT_DIR / "models" / "face_detection_yunet_2023mar.onnx"
+# YuNet's default is 0.9. We lower it to catch partial faces at crop edges, accepting
+# more false positives because every flag gets reviewed by eye.
+FACE_SCORE_THRESHOLD = 0.6
+FACE_MAX_SIDE = 1024  # downscale huge images first (faster; faces stay well above min size)
+
+
+def detect_faces(df: pd.DataFrame) -> pd.DataFrame:
+    import urllib.request
+
+    import cv2
+
+    if not YUNET_PATH.exists():
+        YUNET_PATH.parent.mkdir(parents=True, exist_ok=True)
+        print(f"Downloading YuNet face detector (~230 KB) to {YUNET_PATH.relative_to(OUTPUT_DIR.parent)}")
+        urllib.request.urlretrieve(YUNET_URL, YUNET_PATH)
+
+    detector = cv2.FaceDetectorYN.create(str(YUNET_PATH), "", (320, 320),
+                                         score_threshold=FACE_SCORE_THRESHOLD)
+    rows = []
+    for _, r in df[df["readable"]].iterrows():
+        with Image.open(DATA_DIR / r["path"]) as img:
+            img = img.convert("RGB")
+            scale = min(1.0, FACE_MAX_SIDE / max(img.size))
+            if scale < 1:
+                img = img.resize((round(img.width * scale), round(img.height * scale)))
+            bgr = np.asarray(img)[..., ::-1].copy()  # OpenCV expects BGR channel order
+        h, w = bgr.shape[:2]
+        detector.setInputSize((w, h))
+        _, faces = detector.detect(bgr)
+        faces = [] if faces is None else faces
+        boxes = []
+        for f in faces:
+            x, y, bw, bh, score = f[0], f[1], f[2], f[3], f[14]
+            margin = 0.02 * max(w, h)  # within 2% of an edge counts as "touching"
+            boxes.append({
+                "box": [float(v / scale) for v in (x, y, bw, bh)],  # in original pixels
+                "score": float(score),
+                "area_frac": float(bw * bh / (w * h)),
+                "touches_edge": bool(x < margin or y < margin or x + bw > w - margin or y + bh > h - margin),
+            })
+        boxes.sort(key=lambda b: b["area_frac"], reverse=True)  # largest face first
+        rows.append({"split": r["split"], "class": r["class"], "path": r["path"],
+                     "n_faces": len(boxes), "faces": boxes})
+    return pd.DataFrame(rows)
+
+
+def face_check(df: pd.DataFrame) -> None:
+    faces = detect_faces(df)
+    friends = faces["class"] != "graboid"
+
+    print(f"\n=== Faces detected per image (score >= {FACE_SCORE_THRESHOLD}) ===")
+    print(pd.crosstab(faces["class"], faces["n_faces"].clip(upper=3).map(
+        {0: "0", 1: "1", 2: "2", 3: "3+"})))
+
+    # Flag reasons
+    def reasons(r) -> str:
+        out = []
+        if r["class"] == "graboid":
+            if r["n_faces"] > 0:
+                out.append(f"face on graboid (score {r['faces'][0]['score']:.2f})")
+            return "; ".join(out)
+        if r["n_faces"] == 0:
+            out.append("no face found")
+        if r["n_faces"] >= 2:
+            second = r["faces"][1]
+            out.append(f"{r['n_faces']} faces; 2nd is {second['area_frac'] / r['faces'][0]['area_frac']:.0%} "
+                       f"the size of the main one (score {second['score']:.2f})")
+        if any(b["touches_edge"] for b in r["faces"][1:]):
+            out.append("extra face at edge (partial person?)")
+        return "; ".join(out)
+
+    faces["flag"] = faces.apply(reasons, axis=1)
+    flagged = faces[faces["flag"] != ""]
+    print(f"\n=== Flagged images: {len(flagged)} ===")
+    if len(flagged):
+        print(flagged[["path", "flag"]].to_string(index=False))
+
+    main_faces = faces[friends & (faces["n_faces"] >= 1)]
+    frac = main_faces["faces"].map(lambda b: b[0]["area_frac"])
+    print("\n=== Main face size as share of image area, friends only (median [min-max]) ===")
+    print(frac.groupby(main_faces["class"]).agg(lambda s: f"{s.median():.2f} [{s.min():.2f}-{s.max():.2f}]"))
+
+    faces.to_json(EXPLORE_DIR / "faces.json", orient="records", indent=1)
+    save_face_gallery(flagged)
+
+
+def save_face_gallery(flagged: pd.DataFrame, n_cols: int = 4) -> None:
+    """Flagged images with detected boxes drawn (red = largest face, yellow = others)."""
+    from matplotlib.patches import Rectangle
+
+    if flagged.empty:
+        return
+    n_rows = math.ceil(len(flagged) / n_cols)
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(n_cols * 3, n_rows * 3.4), squeeze=False)
+    axes = axes.ravel()
+    for ax, (_, r) in zip(axes, flagged.iterrows()):
+        with Image.open(DATA_DIR / r["path"]) as img:
+            img = img.convert("RGB")
+            ax.imshow(img)
+        for k, b in enumerate(r["faces"]):
+            x, y, bw, bh = b["box"]
+            ax.add_patch(Rectangle((x, y), bw, bh, fill=False, linewidth=2.5,
+                                   edgecolor=COLORS["red"] if k == 0 else COLORS["yellow"]))
+            ax.text(x, y, f"{b['score']:.2f}", color="white", fontsize=7,
+                    bbox=dict(facecolor="black", alpha=0.6, pad=1, linewidth=0))
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_title(f"{r['path'].replace('-cropped', '')}\n{r['flag']}", fontsize=7, wrap=True)
+    for ax in axes[len(flagged):]:
+        ax.axis("off")
+    fig.tight_layout()
+    out = EXPLORE_DIR / "faces_flagged.png"
+    fig.savefig(out, dpi=100)
+    plt.close(fig)
+    print(f"saved {out.relative_to(OUTPUT_DIR.parent)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("inventory", help="counts, sizes, color modes, EXIF orientation")
     sub.add_parser("grid", help="one image grid per class, all splits, saved as PNGs")
     sub.add_parser("leakage", help="near-duplicate search across splits via DINOv2 embeddings")
+    sub.add_parser("shortcut", help="predict class from metadata/color only (no faces)")
+    sub.add_parser("faces", help="detect faces; flag images with 0 or 2+ faces")
     args = parser.parse_args()
 
     if args.command == "inventory":
@@ -331,6 +549,11 @@ def main() -> None:
         save_class_grids(build_inventory())
     elif args.command == "leakage":
         leakage_check(build_inventory())
+    elif args.command == "shortcut":
+        shortcut_baseline(build_inventory())
+    elif args.command == "faces":
+        EXPLORE_DIR.mkdir(parents=True, exist_ok=True)
+        face_check(build_inventory())
 
 
 if __name__ == "__main__":

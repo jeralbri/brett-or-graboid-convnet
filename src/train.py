@@ -1,20 +1,196 @@
 """Training loop, validation, and checkpointing (Stages 3-4).
 
-Modes so far:
-    uv run python -m src.train --overfit-batch    # sanity check: memorize one batch
+    uv run python -m src.train --overfit-batch          # sanity check: memorize one batch
+    uv run python -m src.train --tiny                   # smoke test: whole loop on a small subset
+    uv run python -m src.train --run-name frozen-baseline
+
+Each run writes to outputs/runs/<run-name>/:
+    config.json   every setting used (the run log entry)
+    history.csv   one row per epoch: train/validation loss and accuracy
+    curves.png    loss and accuracy curves
+    best.pt       model weights from the epoch with the lowest validation loss
 """
 
 import argparse
+import json
 import math
+import time
+from datetime import datetime
 
+import pandas as pd
 import torch
 import torch.nn as nn
+from torch.utils.data import Subset
 
 from src import config
-from src.data import build_dataloaders
+from src.data import build_dataloaders, build_datasets, make_loader
 from src.model import build_model, count_parameters
 
+RUNS_DIR = config.OUTPUT_DIR / "runs"
 
+
+# ---------------------------------------------------------------------------
+# One pass over the data
+# ---------------------------------------------------------------------------
+def train_one_epoch(model, loader, loss_fn, optimizer, device) -> tuple[float, float]:
+    """One pass over the training data, updating parameters after every batch.
+
+    Returns (mean loss, accuracy) over the epoch. Because the parameters change
+    during the epoch, these are averages over a moving model: early batches are
+    scored by a worse model than late ones.
+    """
+    model.train()
+    total_loss, correct, n = 0.0, 0, 0
+    for x, y in loader:
+        x, y = x.to(device), y.to(device)
+        logits = model(x)
+        loss = loss_fn(logits, y)  # mean over this batch
+
+        optimizer.zero_grad()  # gradients accumulate by default; clear last batch's
+        loss.backward()        # backpropagation
+        optimizer.step()       # parameter update
+
+        # Weight by batch size so the epoch mean is per image, not per batch
+        # (the last batch is smaller).
+        total_loss += loss.item() * len(y)
+        correct += (logits.argmax(dim=1) == y).sum().item()
+        n += len(y)
+    return total_loss / n, correct / n
+
+
+@torch.no_grad()  # no gradients needed: saves memory and time
+def evaluate(model, loader, loss_fn, device) -> tuple[float, float]:
+    """Mean loss and accuracy with fixed parameters (no updates)."""
+    model.eval()
+    total_loss, correct, n = 0.0, 0, 0
+    for x, y in loader:
+        x, y = x.to(device), y.to(device)
+        logits = model(x)
+        total_loss += loss_fn(logits, y).item() * len(y)
+        correct += (logits.argmax(dim=1) == y).sum().item()
+        n += len(y)
+    return total_loss / n, correct / n
+
+
+# ---------------------------------------------------------------------------
+# Full training run
+# ---------------------------------------------------------------------------
+def fit(run_name: str, tiny: bool = False) -> None:
+    config.set_seed()
+    device = config.get_device()
+    run_dir = RUNS_DIR / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    dsets = build_datasets()  # train (augmented) + validation; test is not built
+    if tiny:
+        # Smoke test: small, fixed random subsets, so the whole loop (training,
+        # evaluation, checkpointing, logging, plotting) runs in seconds.
+        g = torch.Generator().manual_seed(config.SEED)
+        dsets = {name: Subset(ds, torch.randperm(len(ds), generator=g)[:n].tolist())
+                 for (name, ds), n in zip(dsets.items(), [32, 16])}
+    train_loader = make_loader(dsets["train"], shuffle=True)
+    val_loader = make_loader(dsets["validation"], shuffle=False)
+    max_epochs = 2 if tiny else config.MAX_EPOCHS
+
+    model = build_model(freeze_backbone=True).to(device)
+    trainable, total = count_parameters(model)
+    loss_fn = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(
+        [p for p in model.parameters() if p.requires_grad],
+        lr=config.HEAD_LR, weight_decay=config.HEAD_WEIGHT_DECAY,
+    )
+
+    settings = {
+        "run_name": run_name, "started": datetime.now().isoformat(timespec="seconds"),
+        "stage": "3: frozen backbone, linear head", "backbone": config.BACKBONE,
+        "trainable_params": trainable, "device": str(device), "seed": config.SEED,
+        "n_train": len(dsets["train"]), "n_val": len(dsets["validation"]), "tiny": tiny,
+        "batch_size": config.BATCH_SIZE, "optimizer": "AdamW", "lr": config.HEAD_LR,
+        "weight_decay": config.HEAD_WEIGHT_DECAY, "max_epochs": max_epochs,
+        "early_stop_patience": config.EARLY_STOP_PATIENCE,
+        "aug": {"crop_scale": config.AUG_CROP_SCALE, "crop_ratio": config.AUG_CROP_RATIO,
+                "hflip_p": config.AUG_HFLIP_P, "brightness": config.AUG_BRIGHTNESS,
+                "contrast": config.AUG_CONTRAST, "saturation": config.AUG_SATURATION},
+    }
+    (run_dir / "config.json").write_text(json.dumps(settings, indent=2))
+
+    print(f"Run: {run_name}  ->  {run_dir.relative_to(config.PROJECT_ROOT)}")
+    print(f"Device {device}; {trainable:,} trainable parameters; "
+          f"{len(dsets['train'])} train / {len(dsets['validation'])} validation images")
+    print(f"Reference: loss of a uniform guess = ln({config.NUM_CLASSES}) = {math.log(config.NUM_CLASSES):.3f}\n")
+
+    # Baseline row (epoch 0): the untrained head, evaluated before any update.
+    tr0 = evaluate(model, train_loader, loss_fn, device)
+    va0 = evaluate(model, val_loader, loss_fn, device)
+    history = [{"epoch": 0, "train_loss": tr0[0], "train_acc": tr0[1],
+                "val_loss": va0[0], "val_acc": va0[1], "seconds": 0.0}]
+
+    header = f"{'epoch':>5} {'train_loss':>10} {'train_acc':>9} {'val_loss':>9} {'val_acc':>8} {'sec':>5}"
+    print(header)
+    print(f"{0:>5} {tr0[0]:>10.4f} {tr0[1]:>9.3f} {va0[0]:>9.4f} {va0[1]:>8.3f} {'':>5}  (untrained)")
+
+    best_val_loss, best_epoch, epochs_since_best = float("inf"), 0, 0
+    for epoch in range(1, max_epochs + 1):
+        t0 = time.time()
+        train_loss, train_acc = train_one_epoch(model, train_loader, loss_fn, optimizer, device)
+        val_loss, val_acc = evaluate(model, val_loader, loss_fn, device)
+        secs = time.time() - t0
+        history.append({"epoch": epoch, "train_loss": train_loss, "train_acc": train_acc,
+                        "val_loss": val_loss, "val_acc": val_acc, "seconds": secs})
+
+        improved = val_loss < best_val_loss
+        if improved:
+            best_val_loss, best_epoch, epochs_since_best = val_loss, epoch, 0
+            torch.save({"model_state": model.state_dict(), "epoch": epoch, "val_loss": val_loss,
+                        "val_acc": val_acc, "settings": settings}, run_dir / "best.pt")
+        else:
+            epochs_since_best += 1
+
+        print(f"{epoch:>5} {train_loss:>10.4f} {train_acc:>9.3f} {val_loss:>9.4f} {val_acc:>8.3f} "
+              f"{secs:>5.1f}{'  * saved' if improved else ''}")
+
+        if epochs_since_best >= config.EARLY_STOP_PATIENCE:
+            print(f"\nEarly stop: no validation-loss improvement for {config.EARLY_STOP_PATIENCE} epochs.")
+            break
+
+    hist = pd.DataFrame(history)
+    hist.to_csv(run_dir / "history.csv", index=False)
+    best = hist.loc[hist["epoch"] == best_epoch].iloc[0]
+    print(f"\nBest epoch {best_epoch}: val_loss {best['val_loss']:.4f}, val_acc {best['val_acc']:.3f} "
+          f"({round(best['val_acc'] * settings['n_val'])}/{settings['n_val']} correct)")
+    save_curves(hist, best_epoch, run_dir, run_name)
+
+
+def save_curves(hist: pd.DataFrame, best_epoch: int, run_dir, run_name: str) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, (ax_loss, ax_acc) = plt.subplots(1, 2, figsize=(11, 4))
+    for ax, metric, ylabel in [(ax_loss, "loss", "cross-entropy loss"), (ax_acc, "acc", "accuracy")]:
+        ax.plot(hist["epoch"], hist[f"train_{metric}"], color=config.COLORS["blue"], marker="o",
+                markersize=3, label="train (augmented, moving model)")
+        ax.plot(hist["epoch"], hist[f"val_{metric}"], color=config.COLORS["red"], marker="o",
+                markersize=3, label="validation")
+        ax.axvline(best_epoch, color="gray", linestyle="--", linewidth=1, label=f"best epoch ({best_epoch})")
+        ax.set_xlabel("epoch")
+        ax.set_ylabel(ylabel)
+        ax.spines[["top", "right"]].set_visible(False)
+    ax_loss.axhline(math.log(config.NUM_CLASSES), color=config.COLORS["yellow"], linewidth=2,
+                    label="uniform guess, ln 6")
+    ax_acc.set_ylim(0, 1.02)
+    ax_loss.legend(frameon=False, fontsize=8)
+    fig.suptitle(run_name, fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(run_dir / "curves.png", dpi=110)
+    plt.close(fig)
+    print(f"saved {(run_dir / 'curves.png').relative_to(config.PROJECT_ROOT)}")
+
+
+# ---------------------------------------------------------------------------
+# Sanity check: overfit a single batch
+# ---------------------------------------------------------------------------
 def overfit_one_batch() -> None:
     """Train the head on a single fixed batch until it memorizes it.
 
@@ -40,8 +216,8 @@ def overfit_one_batch() -> None:
     # nn.CrossEntropyLoss applies log-softmax itself, so the model outputs raw
     # logits; adding our own softmax first would be a (common) double-softmax bug.
     loss_fn = nn.CrossEntropyLoss()
-    # Only pass trainable parameters. weight_decay=0: no penalty, because the
-    # question here is whether the model CAN fit, not whether it generalizes.
+    # weight_decay=0: no penalty, because the question here is whether the
+    # model CAN fit, not whether it generalizes.
     optimizer = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad], lr=config.HEAD_LR, weight_decay=0.0
     )
@@ -65,9 +241,9 @@ def overfit_one_batch() -> None:
             print(f"{step:>5} {loss.item():>8.4f} {acc:>10.2f}")
         if step == config.OVERFIT_STEPS:
             break
-        optimizer.zero_grad()             # gradients accumulate by default; clear them
-        loss.backward()                   # backpropagation: d(loss)/d(parameter)
-        optimizer.step()                  # update the trainable parameters
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
 
     frozen_changed = not torch.equal(frozen_before, model.stem[0].weight)
     head_changed = not torch.equal(head_before, model.get_classifier().weight)
@@ -79,13 +255,17 @@ def overfit_one_batch() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--overfit-batch", action="store_true", help="sanity check: memorize one fixed batch")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--overfit-batch", action="store_true", help="sanity check: memorize one fixed batch")
+    mode.add_argument("--tiny", action="store_true", help="smoke test: 2 epochs on 32 train / 16 val images")
+    parser.add_argument("--run-name", default=None, help="folder name under outputs/runs/")
     args = parser.parse_args()
 
     if args.overfit_batch:
         overfit_one_batch()
-    else:
-        parser.error("no mode given; the full training loop comes in the next step")
+        return
+    run_name = args.run_name or ("tiny-smoke" if args.tiny else datetime.now().strftime("run-%Y%m%d-%H%M%S"))
+    fit(run_name, tiny=args.tiny)
 
 
 if __name__ == "__main__":

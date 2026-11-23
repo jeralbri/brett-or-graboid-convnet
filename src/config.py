@@ -78,6 +78,15 @@ AUG_SATURATION = 0.2
 # 1e-3 is the standard starting point for a freshly initialized linear head.
 # (Plain SGD would need a hand-tuned LR, plus momentum, to train comparably fast.)
 HEAD_LR = 1e-3
+# AdamW's decoupled weight decay multiplies weights by (1 - lr * wd) each step.
+# At lr=1e-3 and wd=0.05 (the usual ConvNeXt default) that is only ~1.5% total
+# shrinkage over 300 steps, so it is a weak ridge penalty here. Early stopping
+# and augmentation are this run's main regularizers.
+HEAD_WEIGHT_DECAY = 0.05
+MAX_EPOCHS = 50  # x 6 batches = at most 300 gradient steps
+# Stop when validation loss hasn't improved for this many epochs. Generous,
+# because validation loss on 33 images is noisy from epoch to epoch.
+EARLY_STOP_PATIENCE = 10
 
 # Sanity check: overfit one fixed batch (no augmentation, no weight decay).
 OVERFIT_STEPS = 150

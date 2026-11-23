@@ -88,22 +88,23 @@ def build_datasets(include_test: bool = False, train_augment: bool = True) -> di
 def build_dataloaders(include_test: bool = False, batch_size: int = config.BATCH_SIZE,
                       train_augment: bool = True) -> dict[str, DataLoader]:
     dsets = build_datasets(include_test, train_augment)
-    # A dedicated, seeded generator makes the shuffle order reproducible without
-    # depending on whatever else has consumed the global random state.
-    g = torch.Generator().manual_seed(config.SEED)
-    loaders = {}
-    for name, ds in dsets.items():
-        is_train = name == "train"
-        loaders[name] = DataLoader(
-            ds,
-            batch_size=batch_size,
-            shuffle=is_train,  # shuffle training data each epoch; keep eval order fixed
-            num_workers=config.NUM_WORKERS,
-            generator=g if is_train else None,
-            # drop_last=False: with 95 images, the last batch has 15. Keeping it
-            # means every image is used each epoch.
-        )
-    return loaders
+    return {name: make_loader(ds, shuffle=(name == "train"), batch_size=batch_size)
+            for name, ds in dsets.items()}
+
+
+def make_loader(ds, shuffle: bool, batch_size: int = config.BATCH_SIZE) -> DataLoader:
+    """DataLoader with project defaults. shuffle=True for training, False for evaluation."""
+    return DataLoader(
+        ds,
+        batch_size=batch_size,
+        shuffle=shuffle,  # reshuffle training data each epoch; keep eval order fixed
+        num_workers=config.NUM_WORKERS,
+        # A dedicated, seeded generator makes the shuffle order reproducible without
+        # depending on whatever else has consumed the global random state.
+        generator=torch.Generator().manual_seed(config.SEED) if shuffle else None,
+        # drop_last=False: with 95 images, the last batch has 15. Keeping it
+        # means every image is used each epoch.
+    )
 
 
 # ---------------------------------------------------------------------------

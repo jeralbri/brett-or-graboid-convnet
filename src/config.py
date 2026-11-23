@@ -42,6 +42,35 @@ CLASS_NAMES = ["adam", "amy", "barnyard", "brett", "graboid", "rachel"]
 NUM_CLASSES = len(CLASS_NAMES)
 
 # ---------------------------------------------------------------------------
+# Backbone
+# ---------------------------------------------------------------------------
+# ConvNeXt-Tiny (28M params), pretrained on ImageNet-22k then fine-tuned on
+# ImageNet-1k. Its input size and normalization constants are read from timm
+# (src/data.py: get_data_config), never typed in by hand, so they always match
+# the weights. Changing this name changes the whole preprocessing pipeline.
+BACKBONE = "convnext_tiny.fb_in22k_ft_in1k"
+
+# ---------------------------------------------------------------------------
+# Data loading
+# ---------------------------------------------------------------------------
+BATCH_SIZE = 16  # ~6 gradient steps per epoch on 95 training images
+NUM_WORKERS = 0  # load in the main process: on macOS, worker startup costs more than it saves here
+
+# ---------------------------------------------------------------------------
+# Training augmentation (applied to the training split only)
+# ---------------------------------------------------------------------------
+# RandomResizedCrop: keep 60-100% of the image area (timm/torchvision default is
+# 8-100%, which often crops the face out entirely) with aspect ratio 3:4 to 4:3.
+AUG_CROP_SCALE = (0.6, 1.0)
+AUG_CROP_RATIO = (3 / 4, 4 / 3)
+AUG_HFLIP_P = 0.5  # faces are near-symmetric; mirrored brett is still brett
+# ColorJitter: +/-20% brightness, contrast, saturation. No hue jitter: skin and
+# hair color are real identity information, unlike lighting.
+AUG_BRIGHTNESS = 0.2
+AUG_CONTRAST = 0.2
+AUG_SATURATION = 0.2
+
+# ---------------------------------------------------------------------------
 # Plot colors (project palette, used first in every figure)
 # ---------------------------------------------------------------------------
 COLORS = {"blue": "#2F65A7", "red": "#B7202E", "yellow": "#FFCB05"}

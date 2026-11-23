@@ -71,6 +71,18 @@ AUG_CONTRAST = 0.2
 AUG_SATURATION = 0.2
 
 # ---------------------------------------------------------------------------
+# Stage 3: frozen backbone, train the new head only
+# ---------------------------------------------------------------------------
+# AdamW scales each parameter's step by a running estimate of its gradient's
+# size, so one learning rate works across parameters on different scales.
+# 1e-3 is the standard starting point for a freshly initialized linear head.
+# (Plain SGD would need a hand-tuned LR, plus momentum, to train comparably fast.)
+HEAD_LR = 1e-3
+
+# Sanity check: overfit one fixed batch (no augmentation, no weight decay).
+OVERFIT_STEPS = 150
+
+# ---------------------------------------------------------------------------
 # Plot colors (project palette, used first in every figure)
 # ---------------------------------------------------------------------------
 COLORS = {"blue": "#2F65A7", "red": "#B7202E", "yellow": "#FFCB05"}

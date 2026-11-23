@@ -66,15 +66,18 @@ def _image_folder(root, transform) -> datasets.ImageFolder:
     return ds
 
 
-def build_datasets(include_test: bool = False) -> dict[str, datasets.ImageFolder]:
+def build_datasets(include_test: bool = False, train_augment: bool = True) -> dict[str, datasets.ImageFolder]:
     """Train (augmented) and validation (deterministic) datasets.
+
+    train_augment=False gives the training images the evaluation transform
+    instead, e.g. for the overfit-one-batch check, where the batch must stay fixed.
 
     The test set is held out until Stage 8. It is only built when a caller
     explicitly passes include_test=True, so it can't be used by accident.
     """
     data_cfg = get_data_config()
     out = {
-        "train": _image_folder(config.TRAIN_DIR, build_transforms(data_cfg, train=True)),
+        "train": _image_folder(config.TRAIN_DIR, build_transforms(data_cfg, train=train_augment)),
         "validation": _image_folder(config.VAL_DIR, build_transforms(data_cfg, train=False)),
     }
     if include_test:
@@ -82,8 +85,9 @@ def build_datasets(include_test: bool = False) -> dict[str, datasets.ImageFolder
     return out
 
 
-def build_dataloaders(include_test: bool = False, batch_size: int = config.BATCH_SIZE) -> dict[str, DataLoader]:
-    dsets = build_datasets(include_test)
+def build_dataloaders(include_test: bool = False, batch_size: int = config.BATCH_SIZE,
+                      train_augment: bool = True) -> dict[str, DataLoader]:
+    dsets = build_datasets(include_test, train_augment)
     # A dedicated, seeded generator makes the shuffle order reproducible without
     # depending on whatever else has consumed the global random state.
     g = torch.Generator().manual_seed(config.SEED)

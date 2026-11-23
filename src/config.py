@@ -88,6 +88,21 @@ MAX_EPOCHS = 50  # x 6 batches = at most 300 gradient steps
 # because validation loss on 33 images is noisy from epoch to epoch.
 EARLY_STOP_PATIENCE = 10
 
+# ---------------------------------------------------------------------------
+# Stage 4: fine-tune the last backbone stage ("linear probe, then fine-tune")
+# ---------------------------------------------------------------------------
+# Start from the Stage 3 checkpoint, so the head is already trained and the first
+# gradients into the backbone are informative rather than random.
+FT_INIT_FROM = "frozen-baseline"
+# Discriminative learning rates: pretrained layers get small steps (a strong pull
+# toward their pretrained values); the head moves 10x faster. 1e-4 for the
+# backbone would risk overwriting features with 95 images; 1e-6 would barely move.
+FT_BACKBONE_LR = 1e-5
+FT_HEAD_LR = 1e-4  # already trained in Stage 3, so 10x lower than HEAD_LR
+FT_WEIGHT_DECAY = 0.05  # same as Stage 3; note it decays toward 0, not toward the pretrained weights
+# Augmentation, batch size, MAX_EPOCHS, and EARLY_STOP_PATIENCE are shared with
+# Stage 3, so the comparison changes one thing: which parameters train.
+
 # Sanity check: overfit one fixed batch (no augmentation, no weight decay).
 OVERFIT_STEPS = 150
 

@@ -2,7 +2,8 @@
 
     uv run python -m src.train --overfit-batch          # sanity check: memorize one batch
     uv run python -m src.train --tiny                   # smoke test: whole loop on a small subset
-    uv run python -m src.train --run-name frozen-baseline
+    uv run python -m src.train --run-name frozen-baseline                 # Stage 3
+    uv run python -m src.train --finetune --run-name finetune-last-stage  # Stage 4
 
 Each run writes to outputs/runs/<run-name>/:
     config.json   every setting used (the run log entry)
@@ -24,7 +25,7 @@ from torch.utils.data import Subset
 
 from src import config
 from src.data import build_dataloaders, build_datasets, make_loader
-from src.model import build_model, count_parameters
+from src.model import build_model, count_parameters, head_and_backbone_params
 
 RUNS_DIR = config.OUTPUT_DIR / "runs"
 
@@ -75,7 +76,11 @@ def evaluate(model, loader, loss_fn, device) -> tuple[float, float]:
 # ---------------------------------------------------------------------------
 # Full training run
 # ---------------------------------------------------------------------------
-def fit(run_name: str, tiny: bool = False) -> None:
+def fit(run_name: str, tiny: bool = False, finetune: bool = False) -> None:
+    """Stage 3 (finetune=False): train the head only, from a random head.
+    Stage 4 (finetune=True): start from Stage 3's best checkpoint, then train
+    ConvNeXt's last stage + head with discriminative learning rates.
+    """
     config.set_seed()
     device = config.get_device()
     run_dir = RUNS_DIR / run_name
@@ -92,21 +97,39 @@ def fit(run_name: str, tiny: bool = False) -> None:
     val_loader = make_loader(dsets["validation"], shuffle=False)
     max_epochs = 2 if tiny else config.MAX_EPOCHS
 
-    model = build_model(freeze_backbone=True).to(device)
+    if finetune:
+        init_from = RUNS_DIR / config.FT_INIT_FROM / "best.pt"
+        if not init_from.exists():
+            raise FileNotFoundError(f"{init_from} not found: run Stage 3 first "
+                                    f"(--run-name {config.FT_INIT_FROM})")
+        model = build_model(trainable="last_stage", init_from=init_from)
+        head_lr, backbone_lr, wd = config.FT_HEAD_LR, config.FT_BACKBONE_LR, config.FT_WEIGHT_DECAY
+        stage = "4: fine-tune ConvNeXt stage 3 + head, from Stage 3 checkpoint"
+    else:
+        init_from = None
+        model = build_model(trainable="head")
+        head_lr, backbone_lr, wd = config.HEAD_LR, None, config.HEAD_WEIGHT_DECAY
+        stage = "3: frozen backbone, linear head"
+    model = model.to(device)
     trainable, total = count_parameters(model)
     loss_fn = nn.CrossEntropyLoss()
-    optimizer = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad],
-        lr=config.HEAD_LR, weight_decay=config.HEAD_WEIGHT_DECAY,
-    )
+
+    # Parameter groups: AdamW applies each group's own learning rate. In Stage 3
+    # the backbone group is empty, so this is the same as a single-group optimizer.
+    head_params, backbone_params = head_and_backbone_params(model)
+    groups = [{"params": head_params, "lr": head_lr, "name": "head"}]
+    if backbone_params:
+        groups.append({"params": backbone_params, "lr": backbone_lr, "name": "backbone"})
+    optimizer = torch.optim.AdamW(groups, weight_decay=wd)
 
     settings = {
         "run_name": run_name, "started": datetime.now().isoformat(timespec="seconds"),
-        "stage": "3: frozen backbone, linear head", "backbone": config.BACKBONE,
+        "stage": stage, "backbone": config.BACKBONE,
+        "init_from": str(init_from.relative_to(config.PROJECT_ROOT)) if init_from else None,
         "trainable_params": trainable, "device": str(device), "seed": config.SEED,
         "n_train": len(dsets["train"]), "n_val": len(dsets["validation"]), "tiny": tiny,
-        "batch_size": config.BATCH_SIZE, "optimizer": "AdamW", "lr": config.HEAD_LR,
-        "weight_decay": config.HEAD_WEIGHT_DECAY, "max_epochs": max_epochs,
+        "batch_size": config.BATCH_SIZE, "optimizer": "AdamW", "head_lr": head_lr,
+        "backbone_lr": backbone_lr, "weight_decay": wd, "max_epochs": max_epochs,
         "early_stop_patience": config.EARLY_STOP_PATIENCE,
         "aug": {"crop_scale": config.AUG_CROP_SCALE, "crop_ratio": config.AUG_CROP_RATIO,
                 "hflip_p": config.AUG_HFLIP_P, "brightness": config.AUG_BRIGHTNESS,
@@ -115,8 +138,13 @@ def fit(run_name: str, tiny: bool = False) -> None:
     (run_dir / "config.json").write_text(json.dumps(settings, indent=2))
 
     print(f"Run: {run_name}  ->  {run_dir.relative_to(config.PROJECT_ROOT)}")
+    print(f"Stage {stage}")
+    if init_from:
+        print(f"Initialized from {settings['init_from']}")
     print(f"Device {device}; {trainable:,} trainable parameters; "
           f"{len(dsets['train'])} train / {len(dsets['validation'])} validation images")
+    print("Learning rates: " + ", ".join(f"{g['name']} {g['lr']:g} "
+                                          f"({sum(p.numel() for p in g['params']):,} params)" for g in groups))
     print(f"Reference: loss of a uniform guess = ln({config.NUM_CLASSES}) = {math.log(config.NUM_CLASSES):.3f}\n")
 
     # Baseline row (epoch 0): the untrained head, evaluated before any update.
@@ -127,9 +155,18 @@ def fit(run_name: str, tiny: bool = False) -> None:
 
     header = f"{'epoch':>5} {'train_loss':>10} {'train_acc':>9} {'val_loss':>9} {'val_acc':>8} {'sec':>5}"
     print(header)
-    print(f"{0:>5} {tr0[0]:>10.4f} {tr0[1]:>9.3f} {va0[0]:>9.4f} {va0[1]:>8.3f} {'':>5}  (untrained)")
+    print(f"{0:>5} {tr0[0]:>10.4f} {tr0[1]:>9.3f} {va0[0]:>9.4f} {va0[1]:>8.3f} {'':>5}  "
+          f"({'starting checkpoint' if init_from else 'untrained'})")
 
-    best_val_loss, best_epoch, epochs_since_best = float("inf"), 0, 0
+    def save_checkpoint(epoch: int, val_loss: float, val_acc: float) -> None:
+        torch.save({"model_state": model.state_dict(), "epoch": epoch, "val_loss": val_loss,
+                    "val_acc": val_acc, "settings": settings}, run_dir / "best.pt")
+
+    # The starting model (epoch 0) is a candidate too. In Stage 4 it is Stage 3's
+    # best model; if fine-tuning never beats it, best.pt must stay at epoch 0,
+    # not silently become a worse epoch-1 model.
+    best_val_loss, best_epoch, epochs_since_best = va0[0], 0, 0
+    save_checkpoint(0, va0[0], va0[1])
     for epoch in range(1, max_epochs + 1):
         t0 = time.time()
         train_loss, train_acc = train_one_epoch(model, train_loader, loss_fn, optimizer, device)
@@ -141,8 +178,7 @@ def fit(run_name: str, tiny: bool = False) -> None:
         improved = val_loss < best_val_loss
         if improved:
             best_val_loss, best_epoch, epochs_since_best = val_loss, epoch, 0
-            torch.save({"model_state": model.state_dict(), "epoch": epoch, "val_loss": val_loss,
-                        "val_acc": val_acc, "settings": settings}, run_dir / "best.pt")
+            save_checkpoint(epoch, val_loss, val_acc)
         else:
             epochs_since_best += 1
 
@@ -207,7 +243,7 @@ def overfit_one_batch() -> None:
     x, y = next(iter(loader))
     x, y = x.to(device), y.to(device)
 
-    model = build_model(freeze_backbone=True).to(device)
+    model = build_model(trainable="head").to(device)
     trainable, total = count_parameters(model)
     print(f"Device: {device}.  Trainable parameters: {trainable:,} of {total:,}")
     print(f"Batch: {len(y)} images, labels {y.tolist()}")
@@ -258,14 +294,18 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--overfit-batch", action="store_true", help="sanity check: memorize one fixed batch")
     mode.add_argument("--tiny", action="store_true", help="smoke test: 2 epochs on 32 train / 16 val images")
+    parser.add_argument("--finetune", action="store_true",
+                        help=f"Stage 4: unfreeze ConvNeXt's last stage, starting from runs/{config.FT_INIT_FROM}")
     parser.add_argument("--run-name", default=None, help="folder name under outputs/runs/")
     args = parser.parse_args()
 
     if args.overfit_batch:
         overfit_one_batch()
         return
-    run_name = args.run_name or ("tiny-smoke" if args.tiny else datetime.now().strftime("run-%Y%m%d-%H%M%S"))
-    fit(run_name, tiny=args.tiny)
+    default_name = "tiny-smoke" if args.tiny else datetime.now().strftime("run-%Y%m%d-%H%M%S")
+    if args.tiny and args.finetune:
+        default_name = "tiny-smoke-finetune"
+    fit(args.run_name or default_name, tiny=args.tiny, finetune=args.finetune)
 
 
 if __name__ == "__main__":

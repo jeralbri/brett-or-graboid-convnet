@@ -93,7 +93,7 @@ EARLY_STOP_PATIENCE = 10
 # ---------------------------------------------------------------------------
 # Start from the Stage 3 checkpoint, so the head is already trained and the first
 # gradients into the backbone are informative rather than random.
-FT_INIT_FROM = "frozen-baseline"
+FT_INIT_FROM = "frozen-baseline"  # default only; override with --init-from RUN
 # Discriminative learning rates: pretrained layers get small steps (a strong pull
 # toward their pretrained values); the head moves 10x faster. 1e-4 for the
 # backbone would risk overwriting features with 95 images; 1e-6 would barely move.

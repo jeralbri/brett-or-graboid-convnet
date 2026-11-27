@@ -4,6 +4,7 @@
     uv run python -m src.train --tiny                   # smoke test: whole loop on a small subset
     uv run python -m src.train --run-name frozen-baseline                 # Stage 3
     uv run python -m src.train --finetune --run-name finetune-last-stage  # Stage 4
+    uv run python -m src.train --finetune --init-from frozen-v2 --run-name finetune-v2
 
 Each run writes to outputs/runs/<run-name>/:
     config.json   every setting used (the run log entry)
@@ -76,10 +77,29 @@ def evaluate(model, loader, loss_fn, device) -> tuple[float, float]:
 # ---------------------------------------------------------------------------
 # Full training run
 # ---------------------------------------------------------------------------
-def fit(run_name: str, tiny: bool = False, finetune: bool = False) -> None:
+def warn_if_data_changed(init_from_run: str, n_train: int, n_val: int, tiny: bool) -> None:
+    """Warn when fine-tuning starts from a run that was trained on different data.
+
+    After adding images, an old Stage 3 checkpoint was fit (and early-stopped) on
+    the old splits, so fine-tuning from it would mix two datasets. Compares image
+    counts recorded in that run's config.json with the current splits.
+    """
+    cfg_path = RUNS_DIR / init_from_run / "config.json"
+    if tiny or not cfg_path.exists():
+        return
+    old = json.loads(cfg_path.read_text())
+    if (old.get("n_train"), old.get("n_val")) != (n_train, n_val):
+        print(f"WARNING: {init_from_run} was trained on {old.get('n_train')} train / {old.get('n_val')} "
+              f"validation images, but the data now has {n_train} / {n_val}.\n"
+              f"         Retrain Stage 3 on the current data first, then pass --init-from <that run>.\n")
+
+
+def fit(run_name: str, tiny: bool = False, finetune: bool = False,
+        init_from_run: str = config.FT_INIT_FROM) -> None:
     """Stage 3 (finetune=False): train the head only, from a random head.
-    Stage 4 (finetune=True): start from Stage 3's best checkpoint, then train
-    ConvNeXt's last stage + head with discriminative learning rates.
+    Stage 4 (finetune=True): start from the best checkpoint of run `init_from_run`
+    (a Stage 3 run), then train ConvNeXt's last stage + head with discriminative
+    learning rates.
     """
     config.set_seed()
     device = config.get_device()
@@ -98,10 +118,11 @@ def fit(run_name: str, tiny: bool = False, finetune: bool = False) -> None:
     max_epochs = 2 if tiny else config.MAX_EPOCHS
 
     if finetune:
-        init_from = RUNS_DIR / config.FT_INIT_FROM / "best.pt"
+        init_from = RUNS_DIR / init_from_run / "best.pt"
         if not init_from.exists():
             raise FileNotFoundError(f"{init_from} not found: run Stage 3 first "
-                                    f"(--run-name {config.FT_INIT_FROM})")
+                                    f"(--run-name {init_from_run})")
+        warn_if_data_changed(init_from_run, len(dsets["train"]), len(dsets["validation"]), tiny)
         model = build_model(trainable="last_stage", init_from=init_from)
         head_lr, backbone_lr, wd = config.FT_HEAD_LR, config.FT_BACKBONE_LR, config.FT_WEIGHT_DECAY
         stage = "4: fine-tune ConvNeXt stage 3 + head, from Stage 3 checkpoint"
@@ -295,17 +316,21 @@ def main() -> None:
     mode.add_argument("--overfit-batch", action="store_true", help="sanity check: memorize one fixed batch")
     mode.add_argument("--tiny", action="store_true", help="smoke test: 2 epochs on 32 train / 16 val images")
     parser.add_argument("--finetune", action="store_true",
-                        help=f"Stage 4: unfreeze ConvNeXt's last stage, starting from runs/{config.FT_INIT_FROM}")
+                        help="Stage 4: unfreeze ConvNeXt's last stage, starting from a Stage 3 run")
+    parser.add_argument("--init-from", default=config.FT_INIT_FROM, metavar="RUN",
+                        help=f"Stage 3 run to start fine-tuning from (default: {config.FT_INIT_FROM})")
     parser.add_argument("--run-name", default=None, help="folder name under outputs/runs/")
     args = parser.parse_args()
 
+    if args.init_from != config.FT_INIT_FROM and not args.finetune:
+        parser.error("--init-from only applies with --finetune")
     if args.overfit_batch:
         overfit_one_batch()
         return
     default_name = "tiny-smoke" if args.tiny else datetime.now().strftime("run-%Y%m%d-%H%M%S")
     if args.tiny and args.finetune:
         default_name = "tiny-smoke-finetune"
-    fit(args.run_name or default_name, tiny=args.tiny, finetune=args.finetune)
+    fit(args.run_name or default_name, tiny=args.tiny, finetune=args.finetune, init_from_run=args.init_from)
 
 
 if __name__ == "__main__":

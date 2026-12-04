@@ -176,10 +176,40 @@ unknowns get max-probability > 0.9.
   - **face found:** verify it against the five friends;
   - **no face:** graboid vs. unknown by embedding distance.
 
+## Stage 7: experiments and the final system
+
+Details per run are in `EXPERIMENTS.md`.
+
+1. **Crop to faces (ConvNeXt):**
+   - **Classification:** a tie with the original crops.
+   - **Rejection:** look-alike AUROC moved only toward 0.5. Cropping removed a framing
+     confound but added no identity information.
+2. **FaceNet (VGGFace2), frozen, plus a linear head:**
+   - **Classification:** 50/50 friend photos vs. 42/50 for ConvNeXt (McNemar p = 0.008);
+     log-loss 0.003 vs. 0.41.
+   - **Rejection:** face-path look-alike AUROC 0.997 (kNN).
+   - **Lesson:** the right *pretraining task* (face identity rather than ImageNet objects)
+     mattered far more than any fine-tuning on 134 images.
+
+**Final system** (`src/system.py`):
+- **face found:** FaceNet names the friend; kNN verification against the friends' training faces;
+- **no face:** ConvNeXt kNN against the training graboids;
+- otherwise **"unknown"**.
+
+Thresholds were chosen on validation to keep 100% of genuine photos (a missed friend is the
+costlier error): τ_face = 0.510, τ_noface = 0.325.
+
+**Validation:**
+- 54/54 known images correct, with no wrong names;
+- 54/59 unknowns rejected. Accepted: 2 look-alikes and the 3 shriekers.
+
+**Known limitation:** other *Tremors* creatures are accepted as graboids.
+
 ## Layout
 
 ```
-src/        config, data pipeline, model, training, evaluation, OOD rejection, inference
+src/        config, data pipeline, models (ConvNeXt, FaceNet), training, evaluation,
+            OOD rejection, the two-path system, inference
 scripts/    git hooks (private-data pre-commit guard)
 notebooks/  exploration only
 outputs/    checkpoints, logs, figures (gitignored)

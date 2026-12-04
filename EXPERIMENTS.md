@@ -69,3 +69,26 @@ Test sets are untouched until Stage 8.
     a softmax head: it extrapolates confidently far from the training data.
 - **Caveat:** the FPR@95 threshold is chosen and scored on the same validation data (optimistic);
   Stage 8 gives the honest number. There are only 4 bystanders.
+
+### Decision: stop experimenting; assemble the two-path system (`python -m src.system fit-evaluate --tpr 1.0`)
+- **Not run:** FaceNet fine-tuning and experiments 3–5 (LR schedule, class weights, blur).
+  The face path is already at 50/50 with log-loss 0.003, so validation has no headroom left
+  to measure an improvement, and fine-tuning risks distorting the identity geometry that
+  makes rejection work.
+- **The system:**
+  - **face found:** FaceNet head names the friend; kNN cosine (k = 5) to the 115 training
+    faces must be ≥ τ_face, or the answer is "unknown";
+  - **no face:** finetune-v2's ConvNeXt embedding; kNN cosine (k = 3) to the 17 training
+    graboids must be ≥ τ_noface, or the answer is "unknown".
+- **Thresholds:** target = keep 100% of genuine validation positives, because the user
+  prefers accepting a stranger over rejecting a real friend.
+  - τ_face = 0.510, the lowest friend score (brett-25, blurry).
+  - τ_noface = 0.325, from 4 validation graboids + 17 leave-one-out training graboids.
+  - Expect ~n/(n+1) ≈ 98% retention of new genuine photos, not 100%.
+- **Validation result:**
+  - knowns 54/54 correct, with 0 wrong names;
+  - unknowns: 54/59 rejected. Accepted: 2 look-alikes (as barnyard) and **all 3 shriekers
+    (as graboid)**. Dune sandworms, animals, scenes and bystanders are all rejected.
+- **Tradeoff** (`outputs/system/tradeoff.csv`): a 95% target rejects 3 real brett photos
+  to catch 1 more stranger. A 100% target keeps every real photo and accepts 5/59 unknowns.
+- **Accepted limitation:** other *Tremors* creatures are treated as graboids.

@@ -205,6 +205,22 @@ costlier error): τ_face = 0.510, τ_noface = 0.325.
 
 **Known limitation:** other *Tremors* creatures are accepted as graboids.
 
+## Stage 8: final test (run once, thresholds frozen)
+
+The analysis and predictions were pre-registered in `EXPERIMENTS.md` before scoring.
+
+| | Test | Wilson 95% CI |
+|---|---|---|
+| Friends and graboids answered correctly | 30/30 | [88.6%, 100%] |
+| Wrong names | 0/30 | [0%, 11.4%] |
+| Unknown images rejected | 57/57 | [93.7%, 100%] |
+
+- Every look-alike, monster (including a *Tremors* ass-blaster), animal and scene was rejected.
+- The test set was easier than validation: there's no score overlap between knowns and unknowns
+  on either path, while validation held two close look-alikes and three shriekers.
+- The honest claim is the lower bounds: **≥ ~89% correct on knowns, ≥ ~94% of strangers rejected.**
+- The shrieker limitation from validation still stands.
+
 ## Layout
 
 ```

@@ -111,3 +111,29 @@ gets changed and re-tested afterward, whatever the result.
 - Wrong names on known photos: 0 or very few. Validation had 0, and the face path is separable.
 - The *Tremors* ass-blaster: accepted as graboid (the accepted limitation). Dune / Alien: mostly rejected.
 - Look-alike rejection: about 90–95%. Animals and scenes: about 100%. Bystanders (n = 2): uninformative.
+
+## Stage 8 result (test sets scored once, thresholds unchanged)
+
+| | Test | Wilson 95% CI | Validation |
+|---|---|---|---|
+| Known correct | 30/30 | [88.6%, 100%] | 54/54 |
+| Known, wrong name | 0/30 | [0%, 11.4%] | 0/54 |
+| Unknowns rejected | 57/57 | [93.7%, 100%] | 54/59 |
+| — look-alikes | 25/25 | [86.7%, 100%] | 23/25 |
+| — monsters | 6/6 | [61.0%, 100%] | 3/6 |
+| — animals and scenes | 24/24 | [86.2%, 100%] | 24/24 |
+
+**Predictions vs. outcomes:**
+- Known retention: 30/30 is consistent with the predicted ~98% (P = 0.98³⁰ ≈ 0.55).
+- Wrong names: 0, as predicted.
+- **The ass-blaster was rejected** (score 0.21 < 0.325), **contrary to the prediction.** The shrieker
+  limitation seen on validation still stands; one ass-blaster image can't lift it.
+- Look-alikes 25/25, consistent with ~93% (P ≈ 0.16).
+
+**Why test is cleaner than validation:** knowns and unknowns don't overlap on either path.
+- Face path: lowest friend 0.640 vs. highest unknown 0.440.
+- No-face path: lowest graboid 0.359 vs. highest unknown 0.210.
+
+Validation happened to contain the hardest negatives (two close look-alikes, three shriekers).
+That's sampling variation between small sets. **Honest summary:** at least ~89% correct on
+friends and graboids, and at least ~94% of strangers rejected (95% CI lower bounds).

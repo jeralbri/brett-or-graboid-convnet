@@ -25,7 +25,7 @@ import torch.nn as nn
 from torch.utils.data import Subset
 
 from src import config
-from src.data import build_dataloaders, build_datasets, make_loader
+from src.data import build_dataloaders, build_datasets, get_data_config, make_loader
 from src.model import build_model, count_parameters, head_and_backbone_params
 
 RUNS_DIR = config.OUTPUT_DIR / "runs"
@@ -77,7 +77,8 @@ def evaluate(model, loader, loss_fn, device) -> tuple[float, float]:
 # ---------------------------------------------------------------------------
 # Full training run
 # ---------------------------------------------------------------------------
-def warn_if_data_changed(init_from_run: str, n_train: int, n_val: int, tiny: bool) -> None:
+def warn_if_data_changed(init_from_run: str, n_train: int, n_val: int, tiny: bool,
+                         variant: str = "original") -> None:
     """Warn when fine-tuning starts from a run that was trained on different data.
 
     After adding images, an old Stage 3 checkpoint was fit (and early-stopped) on
@@ -88,6 +89,9 @@ def warn_if_data_changed(init_from_run: str, n_train: int, n_val: int, tiny: boo
     if tiny or not cfg_path.exists():
         return
     old = json.loads(cfg_path.read_text())
+    if old.get("data", "original") != variant:
+        print(f"WARNING: {init_from_run} was trained on '{old.get('data', 'original')}' data, "
+              f"but this run uses '{variant}'.\n")
     if (old.get("n_train"), old.get("n_val")) != (n_train, n_val):
         print(f"WARNING: {init_from_run} was trained on {old.get('n_train')} train / {old.get('n_val')} "
               f"validation images, but the data now has {n_train} / {n_val}.\n"
@@ -95,7 +99,7 @@ def warn_if_data_changed(init_from_run: str, n_train: int, n_val: int, tiny: boo
 
 
 def fit(run_name: str, tiny: bool = False, finetune: bool = False,
-        init_from_run: str = config.FT_INIT_FROM) -> None:
+        init_from_run: str = config.FT_INIT_FROM, variant: str = "original") -> None:
     """Stage 3 (finetune=False): train the head only, from a random head.
     Stage 4 (finetune=True): start from the best checkpoint of run `init_from_run`
     (a Stage 3 run), then train ConvNeXt's last stage + head with discriminative
@@ -106,7 +110,7 @@ def fit(run_name: str, tiny: bool = False, finetune: bool = False,
     run_dir = RUNS_DIR / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    dsets = build_datasets()  # train (augmented) + validation; test is not built
+    dsets = build_datasets(variant=variant)  # train (augmented) + validation; test is not built
     if tiny:
         # Smoke test: small, fixed random subsets, so the whole loop (training,
         # evaluation, checkpointing, logging, plotting) runs in seconds.
@@ -122,7 +126,7 @@ def fit(run_name: str, tiny: bool = False, finetune: bool = False,
         if not init_from.exists():
             raise FileNotFoundError(f"{init_from} not found: run Stage 3 first "
                                     f"(--run-name {init_from_run})")
-        warn_if_data_changed(init_from_run, len(dsets["train"]), len(dsets["validation"]), tiny)
+        warn_if_data_changed(init_from_run, len(dsets["train"]), len(dsets["validation"]), tiny, variant)
         model = build_model(trainable="last_stage", init_from=init_from)
         head_lr, backbone_lr, wd = config.FT_HEAD_LR, config.FT_BACKBONE_LR, config.FT_WEIGHT_DECAY
         stage = "4: fine-tune ConvNeXt stage 3 + head, from Stage 3 checkpoint"
@@ -145,21 +149,23 @@ def fit(run_name: str, tiny: bool = False, finetune: bool = False,
 
     settings = {
         "run_name": run_name, "started": datetime.now().isoformat(timespec="seconds"),
-        "stage": stage, "backbone": config.BACKBONE,
+        "stage": stage, "backbone": config.BACKBONE, "data": variant,
         "init_from": str(init_from.relative_to(config.PROJECT_ROOT)) if init_from else None,
         "trainable_params": trainable, "device": str(device), "seed": config.SEED,
         "n_train": len(dsets["train"]), "n_val": len(dsets["validation"]), "tiny": tiny,
         "batch_size": config.BATCH_SIZE, "optimizer": "AdamW", "head_lr": head_lr,
         "backbone_lr": backbone_lr, "weight_decay": wd, "max_epochs": max_epochs,
         "early_stop_patience": config.EARLY_STOP_PATIENCE,
-        "aug": {"crop_scale": config.AUG_CROP_SCALE, "crop_ratio": config.AUG_CROP_RATIO,
+        "aug": {"crop_scale": config.AUG_CROP_SCALE_FACES if variant == "faces" else config.AUG_CROP_SCALE,
+                "crop_ratio": config.AUG_CROP_RATIO,
+                "eval_crop_pct": 1.0 if variant == "faces" else get_data_config()["crop_pct"],
                 "hflip_p": config.AUG_HFLIP_P, "brightness": config.AUG_BRIGHTNESS,
                 "contrast": config.AUG_CONTRAST, "saturation": config.AUG_SATURATION},
     }
     (run_dir / "config.json").write_text(json.dumps(settings, indent=2))
 
     print(f"Run: {run_name}  ->  {run_dir.relative_to(config.PROJECT_ROOT)}")
-    print(f"Stage {stage}")
+    print(f"Stage {stage}   data: {variant}")
     if init_from:
         print(f"Initialized from {settings['init_from']}")
     print(f"Device {device}; {trainable:,} trainable parameters; "
@@ -319,6 +325,8 @@ def main() -> None:
                         help="Stage 4: unfreeze ConvNeXt's last stage, starting from a Stage 3 run")
     parser.add_argument("--init-from", default=config.FT_INIT_FROM, metavar="RUN",
                         help=f"Stage 3 run to start fine-tuning from (default: {config.FT_INIT_FROM})")
+    parser.add_argument("--data", choices=config.DATA_VARIANTS, default="original",
+                        help="'faces' = images cropped to the largest face (build with: python -m src.faces build)")
     parser.add_argument("--run-name", default=None, help="folder name under outputs/runs/")
     args = parser.parse_args()
 
@@ -330,7 +338,8 @@ def main() -> None:
     default_name = "tiny-smoke" if args.tiny else datetime.now().strftime("run-%Y%m%d-%H%M%S")
     if args.tiny and args.finetune:
         default_name = "tiny-smoke-finetune"
-    fit(args.run_name or default_name, tiny=args.tiny, finetune=args.finetune, init_from_run=args.init_from)
+    fit(args.run_name or default_name, tiny=args.tiny, finetune=args.finetune,
+        init_from_run=args.init_from, variant=args.data)
 
 
 if __name__ == "__main__":

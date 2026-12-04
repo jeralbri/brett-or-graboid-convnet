@@ -37,6 +37,22 @@ N_BOOTSTRAP = 10_000
 # ---------------------------------------------------------------------------
 # Predictions
 # ---------------------------------------------------------------------------
+def run_data_variant(run_name: str) -> str:
+    """The data variant a run was trained on ('original' for runs before Stage 7)."""
+    cfg = RUNS_DIR / run_name / "config.json"
+    return json.loads(cfg.read_text()).get("data", "original") if cfg.exists() else "original"
+
+
+def image_key(path) -> str:
+    """Path relative to data/, without the variant prefix, e.g. 'validation/amy/amy-25-cropped.jpeg'.
+
+    The same image has this key under every data variant, so runs pair by image.
+    """
+    rel = str(path).split("/data/", 1)[1]
+    rel = rel.removeprefix("faces/")
+    return rel.rsplit(".", 1)[0] + ".jpeg" if rel.lower().endswith((".jpg", ".png")) else rel
+
+
 def load_trained_model(run_name: str) -> torch.nn.Module:
     """The best checkpoint of a training run, ready for inference."""
     ckpt_path = RUNS_DIR / run_name / "best.pt"
@@ -51,7 +67,8 @@ def predict_validation(run_name: str) -> pd.DataFrame:
     """Per-image logits, probabilities, prediction, and log-loss on validation."""
     device = config.get_device()
     model = load_trained_model(run_name)
-    ds = build_datasets()["validation"]  # deterministic evaluation transform
+    # Deterministic evaluation transform, on the data variant this run was trained on.
+    ds = build_datasets(variant=run_data_variant(run_name))["validation"]
     loader = make_loader(ds, shuffle=False)  # fixed order, so rows line up with ds.samples
 
     logits = torch.cat([model(x.to(device)).cpu() for x, _ in loader])
@@ -62,7 +79,7 @@ def predict_validation(run_name: str) -> pd.DataFrame:
     losses = F.cross_entropy(logits, labels, reduction="none")
 
     df = pd.DataFrame({
-        "path": [str(p).split("/data/", 1)[1] for p, _ in ds.samples],
+        "path": [image_key(p) for p, _ in ds.samples],
         "true": [config.CLASS_NAMES[i] for i in labels],
         "pred": [config.CLASS_NAMES[i] for i in logits.argmax(dim=1)],
         "p_true": probs[torch.arange(len(labels)), labels].numpy(),

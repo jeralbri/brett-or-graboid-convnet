@@ -32,6 +32,20 @@ OOD_TEST_DIR = OOD_DIR / "test"  # Held out, like TEST_DIR.
 
 OUTPUT_DIR = PROJECT_ROOT / "outputs"  # Checkpoints, logs, figures (gitignored).
 
+# Data variants (Stage 7). "original": the hand-cropped photos above.
+# "faces": the same images cropped to the largest detected face (src/faces.py),
+# mirrored under data/faces/ with the same split/class layout. Images with no
+# detected face (most graboids, animals, scenes) are copied unchanged.
+FACES_DIR = DATA_DIR / "faces"
+DATA_VARIANTS = ("original", "faces")
+
+
+def data_root(variant: str = "original") -> Path:
+    """Folder that contains train/, validation/, test/, ood/ for a data variant."""
+    if variant not in DATA_VARIANTS:
+        raise ValueError(f"data variant must be one of {DATA_VARIANTS}, got {variant!r}")
+    return DATA_DIR if variant == "original" else FACES_DIR
+
 # ---------------------------------------------------------------------------
 # Classes
 # ---------------------------------------------------------------------------
@@ -62,6 +76,9 @@ NUM_WORKERS = 0  # load in the main process: on macOS, worker startup costs more
 # RandomResizedCrop: keep 60-100% of the image area (timm/torchvision default is
 # 8-100%, which often crops the face out entirely) with aspect ratio 3:4 to 4:3.
 AUG_CROP_SCALE = (0.6, 1.0)
+# Face crops are already tight: a 60% random crop could cut off the eyes or
+# mouth, so face-cropped data keeps 80-100% of the area.
+AUG_CROP_SCALE_FACES = (0.8, 1.0)
 AUG_CROP_RATIO = (3 / 4, 4 / 3)
 AUG_HFLIP_P = 0.5  # faces are near-symmetric; mirrored brett is still brett
 # ColorJitter: +/-20% brightness, contrast, saturation. No hue jitter: skin and

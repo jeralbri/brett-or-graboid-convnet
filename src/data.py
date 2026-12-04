@@ -27,8 +27,13 @@ def get_data_config() -> dict:
     return timm.data.resolve_model_data_config(model)
 
 
-def build_transforms(data_cfg: dict, train: bool) -> T.Compose:
-    """Training transform (random augmentation) or evaluation transform (deterministic)."""
+def build_transforms(data_cfg: dict, train: bool, variant: str = "original") -> T.Compose:
+    """Training transform (random augmentation) or evaluation transform (deterministic).
+
+    variant="faces": the images are already tight face crops, so training keeps
+    80-100% of the area (not 60-100%) and evaluation resizes straight to 224
+    without trimming the edges (crop_pct 1.0), so the forehead and chin survive.
+    """
     size = data_cfg["input_size"][-1]  # 224
     interp = InterpolationMode(data_cfg["interpolation"])  # bicubic
     # Normalization: subtract the per-channel mean and divide by the std of the
@@ -37,7 +42,8 @@ def build_transforms(data_cfg: dict, train: bool) -> T.Compose:
 
     if train:
         return T.Compose([
-            T.RandomResizedCrop(size, scale=config.AUG_CROP_SCALE, ratio=config.AUG_CROP_RATIO,
+            T.RandomResizedCrop(size, scale=config.AUG_CROP_SCALE_FACES if variant == "faces" else config.AUG_CROP_SCALE,
+                                ratio=config.AUG_CROP_RATIO,
                                 interpolation=interp),
             T.RandomHorizontalFlip(p=config.AUG_HFLIP_P),
             T.ColorJitter(brightness=config.AUG_BRIGHTNESS, contrast=config.AUG_CONTRAST,
@@ -47,7 +53,8 @@ def build_transforms(data_cfg: dict, train: bool) -> T.Compose:
 
     # Evaluation: resize the short side to 224 / 0.875 = 256, then take the center
     # 224 x 224. Same output size for every image, so aspect ratio is not visible.
-    resize_to = int(size / data_cfg["crop_pct"])
+    crop_pct = 1.0 if variant == "faces" else data_cfg["crop_pct"]
+    resize_to = int(size / crop_pct)
     return T.Compose([
         T.Resize(resize_to, interpolation=interp),
         T.CenterCrop(size),
@@ -66,7 +73,8 @@ def _image_folder(root, transform) -> datasets.ImageFolder:
     return ds
 
 
-def build_datasets(include_test: bool = False, train_augment: bool = True) -> dict[str, datasets.ImageFolder]:
+def build_datasets(include_test: bool = False, train_augment: bool = True,
+                   variant: str = "original") -> dict[str, datasets.ImageFolder]:
     """Train (augmented) and validation (deterministic) datasets.
 
     train_augment=False gives the training images the evaluation transform
@@ -76,12 +84,13 @@ def build_datasets(include_test: bool = False, train_augment: bool = True) -> di
     explicitly passes include_test=True, so it can't be used by accident.
     """
     data_cfg = get_data_config()
+    root = config.data_root(variant)
     out = {
-        "train": _image_folder(config.TRAIN_DIR, build_transforms(data_cfg, train=train_augment)),
-        "validation": _image_folder(config.VAL_DIR, build_transforms(data_cfg, train=False)),
+        "train": _image_folder(root / "train", build_transforms(data_cfg, train=train_augment, variant=variant)),
+        "validation": _image_folder(root / "validation", build_transforms(data_cfg, train=False, variant=variant)),
     }
     if include_test:
-        out["test"] = _image_folder(config.TEST_DIR, build_transforms(data_cfg, train=False))
+        out["test"] = _image_folder(root / "test", build_transforms(data_cfg, train=False, variant=variant))
     return out
 
 

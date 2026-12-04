@@ -24,7 +24,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from src import config
 from src.data import build_datasets, build_transforms, get_data_config, make_loader
-from src.evaluate import load_trained_model
+from src.evaluate import image_key, load_trained_model, run_data_variant
 
 OOD_OUT_DIR = config.OUTPUT_DIR / "ood"
 OOD_CATEGORIES = ["people_bystander", "people_lookalike", "monsters", "animals", "scenes"]
@@ -152,15 +152,16 @@ def fpr_at_tpr(known: np.ndarray, unknown: np.ndarray, tpr: float = 0.95) -> tup
 # ---------------------------------------------------------------------------
 def evaluate_run(run: str) -> pd.DataFrame:
     model = load_trained_model(run)
-    eval_tf = build_transforms(get_data_config(), train=False)
+    variant = run_data_variant(run)
+    eval_tf = build_transforms(get_data_config(), train=False, variant=variant)
 
     # Training images with the EVALUATION transform: the distance scores need the
     # typical embedding of each training image, not a random augmented version.
-    dsets = build_datasets(train_augment=False)
+    dsets = build_datasets(train_augment=False, variant=variant)
     train_emb, _ = embed(model, make_loader(dsets["train"], shuffle=False))
     train_labels = np.array(dsets["train"].targets)
     val_emb, val_logits = embed(model, make_loader(dsets["validation"], shuffle=False))
-    ood_ds = OODFolder(config.OOD_VAL_DIR, eval_tf)
+    ood_ds = OODFolder(config.data_root(variant) / "ood" / "validation", eval_tf)
     ood_emb, ood_logits = embed(model, DataLoader(ood_ds, batch_size=config.BATCH_SIZE))
 
     scorer = DistanceScorer(train_emb, train_labels)
@@ -169,8 +170,8 @@ def evaluate_run(run: str) -> pd.DataFrame:
 
     val_labels = np.array(dsets["validation"].targets)
     rows = pd.DataFrame({
-        "path": [str(p).split("/data/", 1)[1] for p, _ in dsets["validation"].samples]
-                + [str(p).split("/data/", 1)[1] for p, _ in ood_ds.items],
+        "path": [image_key(p) for p, _ in dsets["validation"].samples]
+                + [image_key(p) for p, _ in ood_ds.items],
         "is_known": [True] * len(val_labels) + [False] * len(ood_ds),
         "category": [config.CLASS_NAMES[t] for t in val_labels] + [c for _, c in ood_ds.items],
         "pred": [config.CLASS_NAMES[i] for i in np.r_[val_logits, ood_logits].argmax(axis=1)],
@@ -180,7 +181,7 @@ def evaluate_run(run: str) -> pd.DataFrame:
     out_dir = OOD_OUT_DIR / run
     out_dir.mkdir(parents=True, exist_ok=True)
     rows.to_csv(out_dir / "scores.csv", index=False)
-    print(f"\n######## {run} ########  (Ledoit-Wolf shrinkage = {scorer.shrinkage:.2f})")
+    print(f"\n######## {run} ########  (data: {variant}; Ledoit-Wolf shrinkage = {scorer.shrinkage:.2f})")
     report(rows)
     save_plots(rows, run, out_dir)
     return rows

@@ -1,0 +1,5 @@
+# Files the pre-commit hook may commit even though they match a blocked pattern.
+# One exact repo-relative path per line. Add a file here only after checking that
+# it is meant to be public and contains no metadata (EXIF/GPS stripped).
+docs/images/brett.jpeg
+docs/images/graboid.jpeg

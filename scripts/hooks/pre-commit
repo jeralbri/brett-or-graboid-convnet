@@ -4,14 +4,28 @@
 #
 # Enable once per clone:   git config core.hooksPath scripts/hooks
 # Bypass deliberately:     git commit --no-verify   (only if you're sure)
+# Allow specific files:    list exact paths in scripts/hooks/allowed-files.txt
 
 set -euo pipefail
 
 blocked=()
 
+# Exact paths that are deliberately public (e.g. README images, metadata stripped).
+allowlist="$(git rev-parse --show-toplevel)/scripts/hooks/allowed-files.txt"
+is_allowed() {
+    [[ -f "$allowlist" ]] && grep -v '^#' "$allowlist" | grep -qxF -- "$1"
+}
+
 # Staged files that are added, copied, modified, or renamed.
 while IFS= read -r -d '' path; do
     lower=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+
+    # Allowlisted files skip the content checks below, but not the size check.
+    if is_allowed "$path"; then
+        size=$(git cat-file -s ":$path")
+        (( size > 2000000 )) && blocked+=("$path  ($((size / 1000000)) MB; larger than 2 MB)")
+        continue
+    fi
 
     # 1. Anything under the data or output folders, wherever ignore rules failed.
     case "$lower" in

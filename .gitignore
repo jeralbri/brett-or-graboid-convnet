@@ -1,7 +1,8 @@
 # --- Private / local-only ---
 # Photos of real people: must never be committed or pushed.
 data/
-images/
+# Original data folder name; anchored to the root so docs/images/ (README pictures) is allowed.
+/images/
 # Project instructions are kept local by choice.
 CLAUDE.md
 

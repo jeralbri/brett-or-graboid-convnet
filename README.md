@@ -133,6 +133,49 @@ all outputs go to `outputs/explore/`. Filenames in this section are the original
   4. class weights
   5. blur augmentation
 
+## Stage 6: rejecting unknown images (validation only)
+
+**Unknown validation set** (`data/ood/validation`, 59 images; a separate 57-image
+`ood/test` is untouched):
+
+| Category | Images | Source |
+|---|---|---|
+| bystanders | 4 | strangers cropped from the friends' own photos |
+| look-alikes | 25 | UTKFace: white, ages 28–40, blonde or brunette |
+| monsters | 6 | fan-wiki stills, no graboids |
+| animals | 12 | Oxford-IIIT Pets |
+| scenes | 12 | Places365 |
+
+Validation and test use different breeds, films and source photos. Provenance
+is in `data/ood/provenance.json`.
+
+**Baseline:** every unknown is forced into a known class. Look-alikes go to
+adam (men) and rachel (women), and most monsters go to graboid. 17 of 59
+unknowns get max-probability > 0.9.
+
+**Rejection scores** (`uv run python -m src.ood evaluate finetune-v2 frozen-v2`),
+`finetune-v2`:
+
+| Score | AUROC [95% CI] | FPR@95 | Look-alikes | Monsters | Animals / scenes |
+|---|---|---|---|---|---|
+| max softmax | 0.67 [0.57, 0.77] | 0.75 | 0.52 | 0.49 | 0.93 / 0.88 |
+| energy | 0.71 [0.61, 0.80] | 0.63 | 0.53 | 0.49 | 0.97 / 0.95 |
+| kNN (k=5) | 0.67 [0.57, 0.77] | 0.53 | 0.33 | 0.73 | 1.00 / 1.00 |
+| Mahalanobis (Ledoit–Wolf) | 0.63 [0.52, 0.73] | 0.53 | 0.21 | 0.86 | 1.00 / 0.97 |
+
+- Easy negatives (animals, scenes) are rejected almost perfectly by every score.
+- **No score rejects look-alike people.** The distance scores are even *below* 0.5:
+  tightly framed dataset faces look more "typical" than the friends' own looser
+  validation photos. That is a framing confound, and it shows that ImageNet
+  features encode "a clear face," not identity.
+- `frozen-v2` is similar.
+- **Decision:** no rejection threshold is set at this stage, because none of these
+  scores can reject people. That work moves to Stage 7: face cropping (to remove the
+  framing confound) and face-recognition embeddings (rejection as face verification),
+  likely as a two-path system:
+  - **face found:** verify it against the five friends;
+  - **no face:** graboid vs. unknown by embedding distance.
+
 ## Layout
 
 ```

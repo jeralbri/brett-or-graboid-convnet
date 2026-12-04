@@ -22,6 +22,32 @@ The pre-commit hook (`scripts/hooks/pre-commit`) blocks commits containing image
 embeddings, model weights, notebooks with saved outputs, anything under `data/` or
 `outputs/`, or files over 2 MB, even if `.gitignore` is bypassed.
 
+## Usage: classify new photos
+
+```bash
+uv run python -m src.predict photo.jpg                # one photo
+uv run python -m src.predict photo1.jpg some_folder/  # several photos and/or folders
+```
+
+Each line gives a label (`adam`, `amy`, `barnyard`, `brett`, `rachel`, `graboid` or `unknown`)
+plus the evidence for it:
+
+```
+brett-20.jpeg   brett      (face path: similarity 0.756 >= threshold 0.510; head probability 0.998)
+dog.jpg         unknown    (face found, but similarity to the nearest friend's photos 0.319 < threshold 0.510; ...)
+graboid.jpeg    graboid    (no face found; similarity to the training graboids 0.419 >= threshold 0.325)
+group.jpeg      adam       (...; 8 faces found, classified the largest)
+```
+
+**Requirements:**
+- the trained runs `outputs/runs/facenet-frozen` and `outputs/runs/finetune-v2`;
+- `outputs/system/thresholds.json`;
+- the training photos in `data/`, since verification compares against them.
+
+All of these are local and never committed.
+
+**Group photos:** only the largest face is classified, and the output says how many were found.
+
 ## Data
 
 Images are **not** in this repository (they're photos of real people). Expected layout:
@@ -220,6 +246,12 @@ The analysis and predictions were pre-registered in `EXPERIMENTS.md` before scor
   on either path, while validation held two close look-alikes and three shriekers.
 - The honest claim is the lower bounds: **≥ ~89% correct on knowns, ≥ ~94% of strangers rejected.**
 - The shrieker limitation from validation still stands.
+
+## Stage 9: inference
+
+`src/predict.py` wraps the frozen two-path system from Stages 7–8; see Usage above. Nothing in it
+is tuned. It applies the saved thresholds and explains every decision, including the score that
+triggered an "unknown".
 
 ## Layout
 

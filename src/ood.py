@@ -93,7 +93,8 @@ class DistanceScorer:
         # Class means + one shared covariance = the LDA model. 768 dims from 134
         # images is singular, so Ledoit-Wolf shrinks it toward a scaled identity
         # (the covariance analog of ridge), with the shrinkage chosen analytically.
-        self.means = np.stack([train_emb[train_labels == k].mean(axis=0) for k in range(config.NUM_CLASSES)])
+        n_classes = int(train_labels.max()) + 1  # 6 for the full classifier, 5 on the face path
+        self.means = np.stack([train_emb[train_labels == k].mean(axis=0) for k in range(n_classes)])
         centered = train_emb - self.means[train_labels]
         lw = LedoitWolf().fit(centered)
         self.precision = lw.precision_

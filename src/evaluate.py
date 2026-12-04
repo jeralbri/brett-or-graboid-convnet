@@ -49,7 +49,7 @@ def image_key(path) -> str:
     The same image has this key under every data variant, so runs pair by image.
     """
     rel = str(path).split("/data/", 1)[1]
-    rel = rel.removeprefix("faces/")
+    rel = rel.removeprefix("faces/").removeprefix("facenet/")
     return rel.rsplit(".", 1)[0] + ".jpeg" if rel.lower().endswith((".jpg", ".png")) else rel
 
 

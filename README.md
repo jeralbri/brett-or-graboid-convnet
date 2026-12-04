@@ -39,7 +39,7 @@ photo of a friend or Graboid was turned away, accepting that a few strangers may
 ```
 image ─► YuNet finds a face?
            ├─ yes ─► FaceNet embedding ─► head: which friend?  + distance check: a friend at all, or "unknown"?
-           └─ no  ─► ConvNeXt embedding ─► graboid, or "unknown"? (the kNN score already does this well)
+           └─ no  ─► ConvNeXt embedding ─► graboid, or "unknown"?
 ```
 
 ## Accuracy

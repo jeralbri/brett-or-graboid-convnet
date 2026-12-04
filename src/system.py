@@ -2,6 +2,8 @@
 
     uv run python -m src.system fit-evaluate          # choose thresholds on validation, evaluate end to end
     uv run python -m src.system fit-evaluate --tpr 0.90
+    uv run python -m src.system locked --split validation   # dry run: must reproduce validation
+    uv run python -m src.system locked --split test         # Stage 8: run ONCE
 
     image -> YuNet: largest face (score >= 0.7)?
       yes -> aligned 160px crop -> FaceNet -> head picks the friend;
@@ -106,15 +108,16 @@ class TwoPathSystem:
 # ---------------------------------------------------------------------------
 # Threshold selection + end-to-end evaluation on validation
 # ---------------------------------------------------------------------------
-def score_validation(system: TwoPathSystem) -> pd.DataFrame:
+def score_split(system: TwoPathSystem, split: str = "validation") -> pd.DataFrame:
+    """Route every known image in data/<split> and unknown image in data/ood/<split> (no thresholds)."""
     rows = []
     for cls in config.CLASS_NAMES:
-        for f in sorted((config.VAL_DIR / cls).glob("*.jp*g")):
-            rows.append({"file": f"validation/{cls}/{f.name}", "truth": cls, "is_known": True,
+        for f in sorted((config.DATA_DIR / split / cls).glob("*.jp*g")):
+            rows.append({"file": f"{split}/{cls}/{f.name}", "truth": cls, "is_known": True,
                          "category": cls, **system.route(Image.open(f).convert("RGB"))})
     for cat in OOD_CATEGORIES:
-        for f in sorted((config.OOD_VAL_DIR / cat).glob("*.jp*g")):
-            rows.append({"file": f"ood/validation/{cat}/{f.name}", "truth": UNKNOWN, "is_known": False,
+        for f in sorted((config.OOD_DIR / split / cat).glob("*.jp*g")):
+            rows.append({"file": f"ood/{split}/{cat}/{f.name}", "truth": UNKNOWN, "is_known": False,
                          "category": cat, **system.route(Image.open(f).convert("RGB"))})
     return pd.DataFrame(rows)
 
@@ -158,7 +161,7 @@ def fit_evaluate(tpr: float) -> None:
     pd.set_option("display.width", 200)
     pd.set_option("display.max_columns", None)
     system = TwoPathSystem()
-    df = score_validation(system)
+    df = score_split(system, "validation")
     loo = graboid_loo_scores(system)
     thr = choose_thresholds(df, loo, tpr)
     df["label"] = apply(df, thr)
@@ -236,14 +239,78 @@ def save_tradeoff_plot(curve: pd.DataFrame, chosen: float) -> None:
     print(f"saved {(SYSTEM_DIR / 'tradeoff.png').relative_to(config.PROJECT_ROOT)}")
 
 
+# ---------------------------------------------------------------------------
+# Locked evaluation: thresholds read from disk, never re-chosen (Stage 8)
+# ---------------------------------------------------------------------------
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for a binomial proportion k/n: well behaved even at 0/n or n/n,
+    where the textbook Wald interval collapses to zero width."""
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    center = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return center - half, center + half
+
+
+def rate(k: int, n: int) -> str:
+    lo, hi = wilson(k, n)
+    return f"{k}/{n} = {k / n:.1%}  [{lo:.1%}, {hi:.1%}]" if n else "n/a"
+
+
+def locked(split: str) -> None:
+    pd.set_option("display.width", 200)
+    pd.set_option("display.max_columns", None)
+    thr = json.loads((SYSTEM_DIR / "thresholds.json").read_text())
+    system = TwoPathSystem(thresholds=thr)
+    df = score_split(system, split)
+    df["label"] = apply(df, thr)
+    df.to_csv(SYSTEM_DIR / f"{split}_locked_predictions.csv", index=False)
+    kn, un = df[df["is_known"]], df[~df["is_known"]]
+    print(f"######## Locked evaluation on '{split}' ########")
+    print(f"Thresholds (from validation, unchanged): tau_face = {thr['face']:.3f}, tau_noface = {thr['noface']:.3f} "
+          f"(target {thr['tpr_target']:.0%})\n")
+    print("=== Routing ===")
+    print(pd.crosstab(df["category"], df["path"]).reindex([c for c in config.CLASS_NAMES + OOD_CATEGORIES
+                                                            if c in set(df["category"])]))
+    print(f"\n=== 1. Known images ({len(kn)}): final answer (rows = truth) ===")
+    print(pd.crosstab(kn["truth"], kn["label"]).reindex(index=config.CLASS_NAMES, fill_value=0))
+    ok = kn["label"] == kn["truth"]
+    wrong = (kn["label"] != kn["truth"]) & (kn["label"] != UNKNOWN)
+    rej = kn["label"] == UNKNOWN
+    print(f"\nCorrect:            {rate(int(ok.sum()), len(kn))}")
+    print(f"Wrong name:         {rate(int(wrong.sum()), len(kn))}")
+    print(f"Rejected (unknown): {rate(int(rej.sum()), len(kn))}")
+    print("Per class, correct:")
+    for c in config.CLASS_NAMES:
+        m = kn["truth"] == c
+        print(f"  {c:<9} {rate(int(ok[m].sum()), int(m.sum()))}")
+    print(f"\n=== 2. Unknown images ({len(un)}): rejected as unknown ===")
+    r = un["label"] == UNKNOWN
+    print(f"Overall: {rate(int(r.sum()), len(un))}")
+    for c in OOD_CATEGORIES:
+        m = un["category"] == c
+        print(f"  {c:<17} {rate(int(r[m].sum()), int(m.sum()))}")
+    print(pd.crosstab(un["category"], un["label"]).reindex(index=OOD_CATEGORIES, fill_value=0))
+    bad = df[(df["is_known"] & ~ok) | (~df["is_known"] & ~r)]
+    if len(bad):
+        print("\nEvery error (known answered wrongly or rejected; unknown accepted):")
+        print(bad[["file", "path", "candidate", "label", "score"]].to_string(index=False))
+    print(f"\nSaved per-image results to {(SYSTEM_DIR / f'{split}_locked_predictions.csv').relative_to(config.PROJECT_ROOT)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("fit-evaluate", help="choose thresholds on validation and evaluate the full system")
     p.add_argument("--tpr", type=float, default=0.95, help="share of true positives to keep on each path")
+    p = sub.add_parser("locked", help="evaluate with the SAVED thresholds (no re-fitting)")
+    p.add_argument("--split", choices=["validation", "test"], required=True)
     args = parser.parse_args()
     if args.command == "fit-evaluate":
         fit_evaluate(args.tpr)
+    elif args.command == "locked":
+        locked(args.split)
 
 
 if __name__ == "__main__":

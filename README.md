@@ -13,9 +13,14 @@ rejects unknown images by thresholding a confidence or distance score.
 Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync                          # create .venv from the exact versions in uv.lock
-uv run python -m src.check_env   # confirm PyTorch sees the Apple GPU (mps)
+uv sync                                   # create .venv from the exact versions in uv.lock
+uv run python -m src.check_env            # confirm PyTorch sees the Apple GPU (mps)
+git config core.hooksPath scripts/hooks   # enable the private-data pre-commit guard
 ```
+
+The pre-commit hook (`scripts/hooks/pre-commit`) blocks commits containing images,
+embeddings, model weights, notebooks with saved outputs, anything under `data/` or
+`outputs/`, or files over 2 MB, even if `.gitignore` is bypassed.
 
 ## Data
 
@@ -30,7 +35,8 @@ data/
 ## Stage 1 findings (data exploration)
 
 Reproduce with `uv run python -m src.explore {inventory,grid,leakage,shortcut,faces}`;
-all outputs go to `outputs/explore/`.
+all outputs go to `outputs/explore/`. Filenames in this section are the original
+(v1) names; files were renumbered when data v2 was added.
 
 - **Counts:** 146 images: 95 train / 33 validation / 18 test, with 12–17 train
   images per class and 3 test images per class. Validation and test metrics are
@@ -58,14 +64,80 @@ all outputs go to `outputs/explore/`.
   - `train/adam-08` contained part of another friend's face and was **recropped**.
   - Main-face size is similar across friends (median 16–22% of the image area).
 - **For Stage 7 (cropping to faces):**
-  - Use the largest detected face.
+  - Use the largest detected face, but only on hand-cropped one-person images.
+    In data v2, an uncropped photo labeled `amy` had another friend as its
+    largest face, so "largest face" can silently mislabel multi-person photos.
   - Graboids have no face. A "whole image" fallback would make "no face found"
     a graboid shortcut, so it needs care.
+
+## Stages 3–5 on data v1 (historical)
+
+| Run | Trainable params | Val loss | Val accuracy |
+|---|---|---|---|
+| `frozen-baseline` (linear head on frozen ConvNeXt-Tiny) | 4,614 | 0.473 | 28/33 |
+| `finetune-last-stage` (ConvNeXt stage 3 + head, from the above) | 15.5M | 0.411 | 29/33 |
+
+- Paired bootstrap on per-image log-loss: difference −0.062, 95% CI [−0.128, +0.017].
+- After leave-one-out temperature scaling the gain vanished: 20 of 33 images
+  improved, median difference −0.002. The raw gain was mostly the frozen model's
+  **underconfidence** (T = 0.73) being corrected, not better ranking.
+- Temperature fitted on 33 images didn't transfer (leave-one-out loss was worse
+  than raw), so **T = 1** is used.
+- Amy was the weak class (recall 1–2 of 4, the fewest training photos), which
+  motivated collecting more data.
+
+## Data v2
+
+- **Added 72 photos:** adam 4, amy 27, barnyard 14, brett 8, rachel 19.
+  Totals: **134 train / 54 validation / 30 test**, with 10 validation images per
+  friend. Graboid is unchanged (17 / 4 / 3).
+- **Existing photos kept their splits.** This was verified by matching DINOv2
+  embeddings before and after renumbering. The test set is still unused.
+- **Leakage:** one same-trip pair crossed train/validation. The validation photo
+  moved to train, and a randomly chosen unrelated training photo moved to
+  validation. After the swap, no same-class pair across splits is above the threshold.
+- **Faces:** two new photos contained another friend and were recropped
+  (`test/amy-44`, `validation/brett-27`). The other extra faces are strangers.
+- **Shortcut baseline:** metadata-only accuracy is 0.33 (cross-validated) against
+  0.21 for the majority class, so the new, larger, often-MPO photos did not
+  strengthen the shortcut. MPO now leans toward amy and rachel.
+
+## Results on data v2 (validation; test still unused)
+
+| Run | Val loss | Val accuracy | Friends only | T |
+|---|---|---|---|---|
+| `frozen-v2` | 0.522 | 44/54 (0.815) | 40/50 | 0.75 (underconfident) |
+| **`finetune-v2`** | **0.377** | **46/54 (0.852)** | **42/50** | 0.97 (calibrated) |
+
+- **Raw paired difference:** −0.145, 95% CI [−0.231, −0.036]; 50 of 54 images improved.
+- **After leave-one-out temperature scaling:** −0.092, CI [−0.208, +0.056]. But
+  **46 of 54** images still improved (sign test p = 1.4 × 10⁻⁷), with median −0.042.
+  Unlike v1, fine-tuning now ranks images better, not just more confidently.
+  One image (`validation/amy-34`) is badly wrong under both models and dominates the mean.
+- **Accuracy can't separate the models:** McNemar p = 0.69 (2 vs. 4 discordant images).
+- **Per-class recall** (`finetune-v2`): adam 0.9, amy 0.9, barnyard 0.6, brett 0.9,
+  graboid 1.0, rachel 0.9. Adding photos fixed amy.
+- **Remaining errors** are mostly confusions among amy, barnyard and rachel.
+  Barnyard is involved in 6 of the 8 hardest images, and 3 barnyard errors go to
+  amy (now the largest class). Hair, sunglasses and setting still act as cues.
+
+**Decisions:**
+- `finetune-v2` is the primary model, used with T = 1.
+- `frozen-v2` is kept as a comparison for Stage 6.
+- Training longer was rejected: validation loss had plateaued and training loss was about 0.001.
+- **Stage 7 queue**, one change at a time, judged on both classification and
+  rejection of unknowns:
+  1. crop to faces
+  2. face-recognition embeddings
+  3. a learning-rate schedule
+  4. class weights
+  5. blur augmentation
 
 ## Layout
 
 ```
 src/        config, data pipeline, model, training, evaluation, OOD rejection, inference
+scripts/    git hooks (private-data pre-commit guard)
 notebooks/  exploration only
 outputs/    checkpoints, logs, figures (gitignored)
 ```

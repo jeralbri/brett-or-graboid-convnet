@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Pre-commit guard: refuse commits that could contain photos of real people
+# or anything derived from them (figures, embeddings, model weights).
+#
+# Enable once per clone:   git config core.hooksPath scripts/hooks
+# Bypass deliberately:     git commit --no-verify   (only if you're sure)
+
+set -euo pipefail
+
+blocked=()
+
+# Staged files that are added, copied, modified, or renamed.
+while IFS= read -r -d '' path; do
+    lower=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+
+    # 1. Anything under the data or output folders, wherever ignore rules failed.
+    case "$lower" in
+        data/*|outputs/*|images/*)
+            blocked+=("$path  (inside a private data/output folder)"); continue ;;
+    esac
+
+    # 2. Images, embeddings, model weights, pickles.
+    case "$lower" in
+        *.png|*.jpg|*.jpeg|*.mpo|*.gif|*.webp|*.heic|*.bmp|*.tif|*.tiff|*.svg|\
+        *.npz|*.npy|*.pt|*.pth|*.ckpt|*.safetensors|*.onnx|*.pkl|*.pickle)
+            blocked+=("$path  (image, embedding, or model file)"); continue ;;
+    esac
+
+    # 3. Notebooks with saved outputs (plots are embedded inside the .ipynb).
+    if [[ "$lower" == *.ipynb ]] && git show ":$path" | grep -q '"output_type"'; then
+        blocked+=("$path  (notebook has saved outputs; clear them first)"); continue
+    fi
+
+    # 4. Unexpectedly large files (uv.lock, the largest legitimate file, is ~0.5 MB).
+    size=$(git cat-file -s ":$path")
+    if (( size > 2000000 )); then
+        blocked+=("$path  ($((size / 1000000)) MB; larger than 2 MB)")
+    fi
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+if (( ${#blocked[@]} > 0 )); then
+    echo "pre-commit: commit blocked. These staged files may contain private data:" >&2
+    for b in "${blocked[@]}"; do echo "  - $b" >&2; done
+    echo "Unstage them with: git restore --staged <file>" >&2
+    exit 1
+fi

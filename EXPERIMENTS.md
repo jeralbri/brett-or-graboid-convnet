@@ -17,6 +17,11 @@ Test sets are untouched until Stage 8.
 | ref | `frozen-v2` | frozen backbone, linear head | 0.510 | 44/54 | 0.67 (kNN) | 0.53 | 0.31 |
 | 1 | `finetune-faces` | crop to the largest face (tight, 30% margin) | 0.426 | 45/54 | 0.70 (kNN) | 0.53 | 0.41 |
 | 1 | `frozen-faces` | same, frozen backbone | 0.531 | 42/54 | 0.72 (kNN) | 0.54 | 0.40 |
+| 2 | `facenet-frozen` | **face path only:** FaceNet (VGGFace2), frozen, + linear head, 5 friends, aligned 160px crops | 0.0026* | 50/50* | 0.998 (kNN)† | 0.03† | 0.997† |
+
+\* On the 50 friend photos; the reference `finetune-v2` scores 0.406 and 42/50 on the same photos.
+† On the face path: 50 friend faces vs. the 37 OOD validation images that contain a face (bystanders, look-alikes,
+4 dog faces, 4 scene faces). Monsters and other faceless images go to the no-face path, which isn't evaluated yet.
 
 ## Notes per experiment
 
@@ -41,3 +46,26 @@ Test sets are untouched until Stage 8.
 - **Conclusion:** cropping removes a confound but adds no identity information;
   the backbone is the bottleneck. This motivates experiment 2 (face-recognition
   embeddings).
+
+### 2. FaceNet face embeddings (`python -m src.face_id`)
+- **Model:** InceptionResnetV1 pretrained on VGGFace2, vendored from facenet-pytorch (MIT), frozen.
+  The backbone is pinned to `eval()` so BatchNorm statistics can't drift.
+- **Input:** 160px crops aligned by YuNet's eye landmarks.
+- **Head:** `Linear(512 → 5)`, 2,565 parameters.
+- **Identity signal before any training:** same-friend vs. different-friend cosine AUROC is 0.97
+  (ConvNeXt on the same crops: 0.61).
+- **Classification:** 50/50 from epoch 2 (Wilson 95% CI for accuracy 0.93–1.00).
+  - vs. `finetune-v2` on the same 50 photos: log-loss difference −0.403, CI [−0.668, −0.209];
+    45/50 photos improved (sign test p = 4e-9); McNemar p = 0.008. This is the first accuracy
+    difference that's significant.
+  - amy/barnyard confusion is gone; amy-34 is fixed.
+- **Face-path rejection:** every score works now.
+  - kNN cosine AUROC 0.998; look-alikes 0.997.
+  - At the threshold keeping 95% of friends (0.630), **1 of 37** unknown faces passes:
+    a look-alike just above it, at 0.638.
+  - Friends below that threshold: brett-21, -25, -26 (sunglasses or blur).
+  - The max softmax probability (MSP) works too (0.992), but it confidently accepts a bystander
+    (the man behind amy-38, p = 0.996 for "amy") whom kNN rejects. That's the classic weakness of
+    a softmax head: it extrapolates confidently far from the training data.
+- **Caveat:** the FPR@95 threshold is chosen and scored on the same validation data (optimistic);
+  Stage 8 gives the honest number. There are only 4 bystanders.

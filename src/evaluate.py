@@ -231,9 +231,11 @@ def calibrate(runs: list[str]) -> None:
     pd.set_option("display.max_columns", None)
     rows, loo_losses, temperatures, plot_data = [], {}, {}, {}
 
+    n = None
     for run in runs:
         df = load_val_predictions(run)
         logits, labels = logits_and_labels(df)
+        n = len(labels)
         T = fit_temperature(logits, labels)
         loo_loss, loo_T = loo_temperature_losses(logits, labels)
         raw = calibration_summary(softmax_np(logits), labels)
@@ -244,7 +246,7 @@ def calibrate(runs: list[str]) -> None:
         plot_data[run] = (raw, cal, T)
         rows.append({
             "run": run,
-            "T (all 33)": T,
+            f"T (all {n})": T,
             "T range (LOO)": f"{loo_T.min():.2f}-{loo_T.max():.2f}",
             "loss raw": per_image_loss(logits, labels, 1.0).mean(),
             "loss T in-sample": per_image_loss(logits, labels, T).mean(),
@@ -257,7 +259,7 @@ def calibrate(runs: list[str]) -> None:
         })
 
     print("=== Temperature scaling on validation (T > 1 = model was overconfident) ===")
-    print("loss T LOO is the honest number: each image scored with a T fit on the other 32.")
+    print(f"loss T LOO is the honest number: each image scored with a T fit on the other {n - 1}.")
     print("Accuracy is the same before and after: dividing logits by T never changes the argmax.\n")
     print(pd.DataFrame(rows).set_index("run").T.to_string(float_format=lambda v: f"{v:.3f}"))
 
@@ -272,10 +274,10 @@ def calibrate(runs: list[str]) -> None:
 
     EVAL_DIR.mkdir(parents=True, exist_ok=True)
     (EVAL_DIR / "temperatures.json").write_text(json.dumps(temperatures, indent=2))
-    save_reliability_diagrams(plot_data)
+    save_reliability_diagrams(plot_data, n)
 
 
-def save_reliability_diagrams(plot_data: dict) -> None:
+def save_reliability_diagrams(plot_data: dict, n_images: int) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -299,7 +301,7 @@ def save_reliability_diagrams(plot_data: dict) -> None:
         ax.set_title(run, fontweight="bold")
         ax.legend(fontsize=8, frameon=False, loc="upper left")
         ax.spines[["top", "right"]].set_visible(False)
-    fig.suptitle("Reliability on validation (33 images, 5 bins): below the diagonal = overconfident",
+    fig.suptitle(f"Reliability on validation ({n_images} images, 5 bins): below the diagonal = overconfident",
                  fontsize=10)
     fig.tight_layout()
     out = EVAL_DIR / "reliability.png"

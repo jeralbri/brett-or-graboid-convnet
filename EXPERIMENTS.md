@@ -92,3 +92,22 @@ Test sets are untouched until Stage 8.
 - **Tradeoff** (`outputs/system/tradeoff.csv`): a 95% target rejects 3 real brett photos
   to catch 1 more stranger. A 100% target keeps every real photo and accepts 5/59 unknowns.
 - **Accepted limitation:** other *Tremors* creatures are treated as graboids.
+
+## Stage 8 pre-registration (committed before the test sets are scored)
+
+The system and thresholds are frozen: `outputs/system/thresholds.json`, with τ_face = 0.510 and
+τ_noface = 0.325 (validation target 100%); the runs are `facenet-frozen` and `finetune-v2`.
+The test sets `data/test` (30 known) and `data/ood/test` (57 unknown) are scored **once**. Nothing
+gets changed and re-tested afterward, whatever the result.
+
+**Reported:**
+1. Known test photos: correct / wrong name / rejected, overall and per class, with Wilson 95% CIs.
+2. Unknown test images: share rejected, overall and per category, with Wilson 95% CIs.
+3. Test vs. validation, side by side, with every difference named.
+
+**Predictions** (from validation):
+- Known retention: roughly 95–98%, not 100%. Thresholds sit at the validation minimum, so
+  expect about n/(n+1).
+- Wrong names on known photos: 0 or very few. Validation had 0, and the face path is separable.
+- The *Tremors* ass-blaster: accepted as graboid (the accepted limitation). Dune / Alien: mostly rejected.
+- Look-alike rejection: about 90–95%. Animals and scenes: about 100%. Bystanders (n = 2): uninformative.
